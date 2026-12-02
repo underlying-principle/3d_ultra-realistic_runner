@@ -1,4 +1,4 @@
-import type { HudData, ViewMode } from "../game/Game";
+import type { HudData, TutorialInfo, ViewMode } from "../game/Game";
 import { Coin, EyeIcon, IconBtn, PauseIcon } from "./common";
 
 export interface ToastItem {
@@ -32,13 +32,15 @@ interface Props {
   view: ViewMode;
   boards: number;
   toasts: ToastItem[];
-  showTutorial: boolean;
+  tutorial: TutorialInfo | null;
+  onFly: () => void;
+  onSkipTutorial: () => void;
   onPause: () => void;
   onView: () => void;
   onHover: () => void;
 }
 
-export default function Hud({ hud, best, paused, dying, view, boards, toasts, showTutorial, onPause, onView, onHover }: Props) {
+export default function Hud({ hud, best, paused, dying, view, boards, toasts, tutorial, onFly, onSkipTutorial, onPause, onView, onHover }: Props) {
   const playing = !paused && !dying;
   const fill = Math.min(1, hud.flowFill);
   const hoverOn = hud.hover > 0;
@@ -56,8 +58,8 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
             <span className="mt-1 text-[11px] font-extrabold tracking-widest text-white/80 drop-shadow">BEST {Math.max(hud.best, best).toLocaleString()}</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-black tracking-widest backdrop-blur">📍 {hud.zone}</span>
-            <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-black tracking-widest backdrop-blur">
+            <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest">📍 {hud.zone}</span>
+            <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest">
               {TOD_ICON[hud.todLabel]} {hud.todLabel}
             </span>
           </div>
@@ -85,7 +87,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
           const v = hud[p.key] as number;
           if (v <= 0) return null;
           return (
-            <div key={p.key} className="flex w-44 items-center gap-2 rounded-full bg-black/45 px-2 py-1 backdrop-blur">
+            <div key={p.key} className="flex w-44 items-center gap-2 rounded-full bg-black/55 px-2 py-1">
               <span className="h-3 w-3 rounded-full" style={{ background: p.color, boxShadow: `0 0 10px ${p.color}` }} />
               <div className="flex-1">
                 <div className="text-[10px] font-extrabold tracking-wider">{p.label}</div>
@@ -97,7 +99,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
           );
         })}
         {hud.shield > 0 && (
-          <div className="flex w-44 items-center gap-2 rounded-full bg-cyan-500/25 px-2 py-1 text-[11px] font-black tracking-wider ring-1 ring-cyan-300/60 backdrop-blur">🛡️ SHIELD x{hud.shield}</div>
+          <div className="flex w-44 items-center gap-2 rounded-full bg-cyan-500/25 px-2 py-1 text-[11px] font-black tracking-wider ring-1 ring-cyan-300/60">🛡️ SHIELD x{hud.shield}</div>
         )}
       </div>
 
@@ -113,7 +115,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
 
       {/* sky dive altitude */}
       {hud.dive > 0 && (
-        <div className="absolute right-3 top-[30%] flex flex-col items-center rounded-2xl bg-black/45 px-3 py-2 backdrop-blur">
+        <div className="absolute right-3 top-[30%] flex flex-col items-center rounded-2xl bg-black/55 px-3 py-2">
           <span className="text-[9px] font-black tracking-widest text-sky-200">ALTITUDE</span>
           <span className="title-font text-3xl tabular-nums">{hud.alt}</span>
           <span className="text-[10px] font-bold text-white/70">METERS</span>
@@ -136,7 +138,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
       {/* toasts */}
       <div className="absolute inset-x-0 top-[22%] flex flex-col items-center gap-1.5">
         {toasts.map((t) => (
-          <div key={t.id} className="toast-pop flex flex-col items-center rounded-2xl bg-black/55 px-5 py-1.5 text-center backdrop-blur" style={{ borderBottom: `3px solid ${t.color ?? "#fff"}` }}>
+          <div key={t.id} className="toast-pop flex flex-col items-center rounded-2xl bg-black/55 px-5 py-1.5 text-center" style={{ borderBottom: `3px solid ${t.color ?? "#fff"}` }}>
             <span className={`title-font tracking-wide ${t.big ? "text-3xl sm:text-4xl" : "text-xl"}`} style={{ color: t.color ?? "#fff", textShadow: `0 0 18px ${t.color ?? "#fff"}88` }}>
               {t.text}
             </span>
@@ -145,43 +147,76 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, sh
         ))}
       </div>
 
-      {/* hoverboard button */}
-      {!hoverOn && playing && hud.dive <= 0 && hud.jet <= 0 && (
-        <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
-          <button onClick={onHover} className={`flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${boards > 0 ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
-            🛹
-            <span className="-mt-1 text-[10px] font-black">x{boards}</span>
+      {/* sky flight button (3 free per run) */}
+      {playing && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
+        <div className="pointer-events-auto absolute bottom-[calc(7%+88px)] right-3 sm:bottom-[calc(8%+88px)]">
+          <button onClick={onFly} aria-label="Sky flight" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "fly" ? "ring-ping btn-orange pulse" : hud.sky > 0 ? "btn-orange" : "btn-glass opacity-60"}`}>
+            ✈️
+            <span className="-mt-1 text-[10px] font-black">x{hud.sky}</span>
           </button>
         </div>
       )}
 
-      {showTutorial && playing && (
-        <div className="fade-in absolute inset-x-0 bottom-[14%] flex flex-col items-center gap-3">
-          <div className="panel flex items-center gap-5 rounded-3xl px-5 py-4">
-            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-              <span className="text-3xl" style={{ animation: "swipe-x 1.3s ease-in-out infinite" }}>
-                👆
-              </span>
-              CHANGE LANE
-            </div>
-            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-              <span className="text-3xl" style={{ animation: "swipe-y 1.3s ease-in-out infinite" }}>
-                👆
-              </span>
-              JUMP / ROLL
-            </div>
-            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-              <span className="text-3xl">🛹</span>
-              DOUBLE-TAP / H
-            </div>
-            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-              <span className="text-3xl">👁️</span>
-              V = CAMERA
-            </div>
-          </div>
-          <div className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-bold tracking-widest text-white/80">NEAR-MISS TRAINS · SURF ROOFS · ENTER PORTALS</div>
+      {/* hoverboard button */}
+      {!hoverOn && playing && hud.dive <= 0 && hud.jet <= 0 && (
+        <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
+          <button onClick={onHover} className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
+            🛹
+            <span className="-mt-1 text-[10px] font-black">{tutorial ? "FREE" : `x${boards}`}</span>
+          </button>
         </div>
       )}
+
+      {tutorial && playing && <TutorialCard t={tutorial} onSkip={onSkipTutorial} />}
     </div>
+  );
+}
+
+const GESTURE: Record<string, { icon: string; anim: string; keys: string[] }> = {
+  intro: { icon: "🏃", anim: "", keys: [] },
+  lane: { icon: "👆", anim: "swipe-x 1.1s ease-in-out infinite", keys: ["←", "→", "A", "D"] },
+  jump: { icon: "👆", anim: "swipe-y 1.1s ease-in-out infinite", keys: ["↑", "W", "SPACE"] },
+  roll: { icon: "👆", anim: "swipe-down 1.1s ease-in-out infinite", keys: ["↓", "S"] },
+  hover: { icon: "👆", anim: "tap-pulse 1.1s ease-in-out infinite", keys: ["H", "2× TAP"] },
+  fly: { icon: "✈️", anim: "tap-pulse 1.1s ease-in-out infinite", keys: ["F", "Q"] },
+};
+
+function TutorialCard({ t, onSkip }: { t: TutorialInfo; onSkip: () => void }) {
+  const g = GESTURE[t.kind];
+  return (
+    <>
+      {t.wait && <div className="tut-dim pointer-events-none absolute inset-0" />}
+      <div className="pointer-events-none absolute inset-x-0 top-[27%] flex flex-col items-center gap-2 px-3 fade-in">
+        <div className="panel pointer-events-auto flex w-[min(92vw,460px)] items-center gap-4 rounded-3xl px-4 py-3">
+          <div className="flex h-16 w-16 flex-none items-center justify-center rounded-2xl bg-white/10 text-4xl">
+            <span style={g.anim ? { animation: g.anim } : undefined}>{g.icon}</span>
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="title-font logo-grad text-2xl leading-none">{t.title}</span>
+              <span className="text-[10px] font-black tracking-widest text-white/60">
+                {t.kind === "intro" ? "DEMO" : `STEP ${t.step}/${t.total}`}
+              </span>
+            </div>
+            <span className="text-[12px] font-bold leading-tight text-white/90">{t.text}</span>
+            {g.keys.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {g.keys.map((k) => (
+                  <span key={k} className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black tracking-wider">
+                    {k}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          {t.wait && <span className="pulse rounded-full bg-yellow-400 px-3 py-1 text-[11px] font-black tracking-widest text-black">DO IT NOW TO CONTINUE</span>}
+          <button onClick={onSkip} className="btn-glass pointer-events-auto rounded-full px-3 py-1 text-[10px] font-black tracking-widest active:scale-95">
+            SKIP DEMO ›
+          </button>
+        </div>
+      </div>
+    </>
   );
 }

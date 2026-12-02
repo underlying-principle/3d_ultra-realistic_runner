@@ -454,7 +454,7 @@ export default function MenuScreen(p: Props) {
           RAIL
           <br className={landscape ? "" : "hidden"} /> <span className={landscape ? "" : "ml-2"}>RUNNER</span>
         </div>
-        <div className="rounded-full bg-black/40 px-4 py-1 text-[10px] font-bold tracking-[0.3em] text-white/90 backdrop-blur sm:text-xs">DIMENSION BREAK</div>
+        <div className="rounded-full bg-black/40 px-4 py-1 text-[10px] font-bold tracking-[0.3em] text-white/90 sm:text-xs">DIMENSION BREAK</div>
         {landscape && (
           <div className="pointer-events-auto mt-2 flex w-full max-w-[470px] flex-col gap-3">
             <PlayBlock {...p} />
@@ -548,7 +548,7 @@ function PlayBlock({ save, update, play, adBusy, setView, setTod }: Props) {
           <EyeIcon /> {VIEWS.find((v) => v.id === save.view)?.label}
         </button>
       </div>
-      <div className="flex w-full items-center justify-between gap-1 rounded-2xl bg-black/35 p-1 backdrop-blur">
+      <div className="flex w-full items-center justify-between gap-1 rounded-2xl bg-black/35 p-1">
         {TODS.map((t) => (
           <button
             key={t.id}

@@ -189,10 +189,30 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const hat = def.hat ?? "cap";
   styleMaterials(kind, def, inst, hat !== "cap");
 
+  // ---- per-runner body type (uniform bone scales only, so skinning + pose axes stay valid)
+  const body = def.body ?? { h: 1, spine: 1, head: 1, legs: 1, arms: 1 };
+  {
+    const bn = (n: string) => {
+      let f: THREE.Bone | undefined;
+      inst.traverse((o) => {
+        if (!f && (o as THREE.Bone).isBone && o.name.replace(/^mixamorig:?/, "") === n) f = o as THREE.Bone;
+      });
+      return f;
+    };
+    const sc = (n: string, v: number) => bn(n)?.scale.multiplyScalar(v);
+    sc("Spine", body.spine);
+    sc("Head", body.head / body.spine);
+    for (const nm of ["Left", "Right"]) {
+      sc(nm + "Arm", body.arms / body.spine);
+      sc(nm + "UpLeg", body.legs);
+      sc(nm + "Foot", 1 / body.legs);
+    }
+  }
+
   // normalise height and plant the feet on the ground
   root.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(inst);
-  const s = cfg.height / Math.max(0.01, box.max.y - box.min.y);
+  const s = (cfg.height * body.h) / Math.max(0.01, box.max.y - box.min.y);
   model.scale.setScalar(s);
   root.updateMatrixWorld(true);
   const box2 = new THREE.Box3().setFromObject(inst);
@@ -240,7 +260,7 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const hp = bones.Head ? wp(bones.Head) : new THREE.Vector3(0, 1.55, 0);
   const ht = bones.HeadTop_End ? wp(bones.HeadTop_End) : hp.clone().add(new THREE.Vector3(0, 0.22, 0));
   const headCenter = hp.clone().lerp(ht, 0.45);
-  const headAnchor = anchorFor(bones.Head, headCenter, "Head", cfg.hat);
+  const headAnchor = anchorFor(bones.Head, headCenter, "Head", cfg.hat * body.head);
   const torsoAnchor = anchorFor(bones.Spine2, new THREE.Vector3(0, 0, 0), "Spine2", 1);
 
   const parts: THREE.Mesh[] = [];

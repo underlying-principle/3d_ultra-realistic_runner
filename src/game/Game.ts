@@ -21,14 +21,15 @@ import {
   type Runner,
 } from "./models";
 import { Particles, Sky, makeTOD, sampleTOD, type TOD } from "./environment";
-import { makeGlow, rng } from "./textures";
+import { makeGlow, rng, setMaxAniso } from "./textures";
+import { BOX_H, BOX_LEN, BUS_H, BUS_LEN, makeBeam, makeBus, makeContainer, makeCrates, makeHandcar, makeJersey } from "./obstacles2";
 import type { PickupKind } from "./textures2";
 import { BLOCK_DEFS, Props, tintBoard } from "./props";
 import { BIOMES, World, ZONES, type BiomeInfo } from "./biomes";
 import { baseMods, type Mods } from "./mods";
 import { BOARDS, BOARD_TIME, rollBox, type Reward } from "./meta";
 
-export type GameState = "menu" | "playing" | "paused" | "dying" | "over";
+export type GameState = "menu" | "playing" | "paused" | "dying" | "over" | "rewind";
 export type Quality = "low" | "medium" | "high";
 export type ViewMode = "chase" | "fps" | "action";
 export type TodMode = "auto" | "day" | "sunset" | "night";
@@ -58,6 +59,7 @@ export interface HudData {
   todN: number;
   alt: number;
   inTunnel: boolean;
+  sky: number;
 }
 
 export interface RunResult {
@@ -78,6 +80,25 @@ export interface Toast {
   big?: boolean;
 }
 
+export type TutKind = "intro" | "lane" | "jump" | "roll" | "hover" | "fly";
+export interface TutorialInfo {
+  step: number;
+  total: number;
+  kind: TutKind;
+  title: string;
+  text: string;
+  wait: boolean;
+}
+const TUT_STEPS = ["lane", "jump", "roll", "hover", "fly"] as const;
+const TUT_TEXT: Record<TutKind, { title: string; text: string }> = {
+  intro: { title: "WELCOME, RUNNER!", text: "You run forward automatically. Grab coins and dodge everything." },
+  lane: { title: "CHANGE LANE", text: "Swipe LEFT / RIGHT  ·  or press A / D (← →)" },
+  jump: { title: "JUMP!", text: "Swipe UP  ·  or press W / Space (↑)" },
+  roll: { title: "SLIDE UNDER!", text: "Swipe DOWN  ·  or press S (↓)" },
+  hover: { title: "HOVERBOARD", text: "Double-tap the screen  ·  or press H  ·  absorbs a crash" },
+  fly: { title: "SKY FLIGHT", text: "Tap the ✈ button  ·  or press F  ·  soar above the city! 3 free flights every run" },
+};
+
 export interface GameEvents {
   onHud: (h: HudData) => void;
   onState: (s: GameState) => void;
@@ -88,18 +109,25 @@ export interface GameEvents {
   onView: (v: ViewMode) => void;
   onHoverRequest: () => boolean;
   onQuit: (r: RunResult) => void;
+  onTutorial: (t: TutorialInfo | null) => void;
+  onTutorialDone: () => void;
 }
 
 const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; decor: number }> = {
-  low: { dpr: 1, shadow: 0, bloom: false, decor: 0 },
-  medium: { dpr: 1.5, shadow: 1024, bloom: false, decor: 1 },
+  low: { dpr: 1.25, shadow: 0, bloom: false, decor: 0 },
+  medium: { dpr: 1.75, shadow: 2048, bloom: false, decor: 1 },
   high: { dpr: 2, shadow: 2048, bloom: true, decor: 2 },
 };
 
 const NUM_CHUNKS = 7;
 const SPAWN_Z = -215;
-const BASE_SPEED = 17;
-const MAX_SPEED = 37;
+const BASE_SPEED = 11;
+const MAX_SPEED = 38;
+const REWIND_T = 1.5;
+const REWIND_V = 100;
+const POOL_MIN = 4;
+const POOL_MAX = 9;
+const TAU = Math.PI * 2;
 const MAX_COINS = 460;
 const DIVE_SPEED = 30;
 const T_UP = 0.8;
@@ -137,6 +165,8 @@ interface Obstacle {
   near: boolean;
   label: string;
   drop: { state: number; y: number; vy: number } | null;
+  passed: boolean;
+  parts: Record<string, THREE.Object3D | null>;
 }
 
 interface Coin {
@@ -161,6 +191,8 @@ interface Chunk {
   decor: THREE.Group;
   ground: THREE.Mesh;
   biome: string;
+  variant: THREE.Group | null;
+  vkey: string;
 }
 
 export class Game {
@@ -275,6 +307,27 @@ export class Game {
   private showcaseNow = { x: 0.5, y: 0.5 };
   private menuDrag = 0;
   private cloudSprites: THREE.Sprite[] = [];
+  private decorPool = new Map<string, THREE.Group[]>();
+  private ctxLost = false;
+  private dtSm = 1 / 60;
+  private errored = false;
+  private timeScale = 1;
+  private passedCount = 0;
+  private baseSp = BASE_SPEED;
+  private skyCharges = 3;
+  private tut: { step: number; phase: "intro" | "approach" | "gap" | "wait" | "flying"; wait: boolean; need: string; t: number; obs: Record<string, Obstacle | undefined> } | null = null;
+  private tutRows = 0;
+  private rewindT = 0;
+  private rewindNext: { kind: "menu" } | { kind: "play"; opts: { head?: boolean; tutorial?: boolean } } | null = null;
+  private menuT = 0;
+  private stageK = 1;
+  private airT = 0;
+  private flipT = 0;
+  private flipKind = 0;
+  private trail: [number, number, number] = [0.35, 1.5, 2.0];
+  private _tc = new THREE.Color();
+  private _tp = new THREE.Vector3();
+  private _tl = new THREE.Vector3();
   private player = {
     x: 0,
     y: 0,
@@ -323,6 +376,26 @@ export class Game {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.setClearColor(0x0b1020, 1);
+    setMaxAniso(this.renderer.capabilities.getMaxAnisotropy());
+    {
+      const cv = this.renderer.domElement;
+      const lost = (e: Event) => {
+        e.preventDefault();
+        this.ctxLost = true;
+      };
+      const back = () => {
+        this.ctxLost = false;
+        this.lastT = performance.now();
+        this.applyPixelRatio();
+      };
+      cv.addEventListener("webglcontextlost", lost);
+      cv.addEventListener("webglcontextrestored", back);
+      this.cleanup.push(
+        () => cv.removeEventListener("webglcontextlost", lost),
+        () => cv.removeEventListener("webglcontextrestored", back)
+      );
+    }
     this.renderer.domElement.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;";
     container.appendChild(this.renderer.domElement);
 
@@ -365,7 +438,7 @@ export class Game {
       group.add(decor);
       group.position.z = CHUNK_LEN / 2 - i * CHUNK_LEN;
       this.scene.add(group);
-      this.chunks.push({ group, decor, ground: track.children[0] as THREE.Mesh, biome: "city" });
+      this.chunks.push({ group, decor, ground: track.children[0] as THREE.Mesh, biome: "city", variant: null, vkey: "" });
     }
 
     // coins
@@ -467,8 +540,10 @@ export class Game {
   applyQuality(q: Quality) {
     this.quality = q;
     const cfg = QUALITY[q];
+    const prevShadow = this.renderer.shadowMap.enabled;
     this.sun.castShadow = cfg.shadow > 0;
     this.renderer.shadowMap.enabled = cfg.shadow > 0;
+    const shadowChanged = prevShadow !== this.renderer.shadowMap.enabled;
     if (cfg.shadow > 0 && this.sun.shadow.mapSize.x !== cfg.shadow) {
       this.sun.shadow.map?.dispose();
       this.sun.shadow.map = null;
@@ -479,11 +554,14 @@ export class Game {
     this.dprScale = 1;
     this.perfWarm = 0;
     this.applyPixelRatio();
+    this.clearDecorPool();
     if (this.chunks.length) this.populateAllChunks();
-    this.scene.traverse((o) => {
-      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (m) (Array.isArray(m) ? m : [m]).forEach((mm) => (mm.needsUpdate = true));
-    });
+    if (shadowChanged) {
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (m) (Array.isArray(m) ? m : [m]).forEach((mm) => (mm.needsUpdate = true));
+      });
+    }
   }
 
   private ensureComposer() {
@@ -491,7 +569,7 @@ export class Game {
     const rt = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(this.w, this.h), 0.42, 0.65, 0.95);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(this.w, this.h), 0.16, 0.4, 1.4);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
@@ -500,7 +578,9 @@ export class Game {
 
   private applyPixelRatio() {
     const cfg = QUALITY[this.quality];
-    const pr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, cfg.dpr) * this.dprScale);
+    // never drop below native 1:1 pixels (fractional ratios are what makes a canvas look soft)
+    const full = Math.max(1, Math.min(window.devicePixelRatio || 1, cfg.dpr));
+    const pr = Math.round(Math.max(1, full * this.dprScale) * 4) / 4;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(this.w, this.h, false);
     if (this.composer) {
@@ -523,24 +603,55 @@ export class Game {
 
   private populateChunk(c: Chunk) {
     const id = this.biomeFor(c);
-    c.biome = id;
     const cfg = QUALITY[this.quality];
-    const seed = rng((Math.random() * 1e9) | 0);
+    const key = `${id}|${this.quality}`;
+    let pool = this.decorPool.get(key);
+    if (!pool) this.decorPool.set(key, (pool = []));
+    let v: THREE.Group;
+    if (pool.length >= POOL_MIN) {
+      v = pool.splice(rnd(pool.length), 1)[0];
+    } else {
+      v = new THREE.Group();
+      const seed = rng((Math.random() * 1e9) | 0);
+      if (id === "city") this.assets.populate(v, seed, cfg.decor);
+      else this.world.populate(v, id, seed, cfg.decor, null);
+    }
+    if (c.variant) {
+      c.decor.remove(c.variant);
+      const old = this.decorPool.get(c.vkey);
+      if (old && old.length < POOL_MAX) old.push(c.variant);
+      else this.disposeVariant(c.variant);
+    }
+    c.decor.add(v);
+    c.variant = v;
+    c.vkey = key;
+    c.biome = id;
     if (id === "city") {
       c.ground.visible = true;
       c.ground.material = this.assets.matGround;
-      for (let i = c.decor.children.length - 1; i >= 0; i--) {
-        const ch = c.decor.children[i];
-        c.decor.remove(ch);
-        ch.traverse((o) => {
-          const m = o as THREE.Mesh;
-          if (m.geometry?.userData?.own) m.geometry.dispose();
-        });
-      }
-      this.assets.populate(c.decor, seed, cfg.decor);
     } else {
-      this.world.populate(c.decor, id, seed, cfg.decor, c.ground);
+      c.ground.visible = !(id === "harbor" || id === "bridge" || id === "sky" || id === "rift");
+      c.ground.material = this.world.groundFor(id) ?? this.assets.matGround;
     }
+  }
+
+  private disposeVariant(v: THREE.Group) {
+    v.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry?.userData?.own) m.geometry.dispose();
+    });
+  }
+
+  private clearDecorPool() {
+    for (const c of this.chunks) {
+      if (c.variant) {
+        c.decor.remove(c.variant);
+        this.disposeVariant(c.variant);
+        c.variant = null;
+      }
+    }
+    for (const arr of this.decorPool.values()) for (const v of arr) this.disposeVariant(v);
+    this.decorPool.clear();
   }
 
   private populateAllChunks() {
@@ -580,7 +691,10 @@ export class Game {
 
   setSkin(i: number) {
     this.skinIndex = i;
-    if (this.runner) this.scene.remove(this.runner.root);
+    if (this.runner) {
+      this.scene.remove(this.runner.root);
+      this.disposeRunner(this.runner);
+    }
     this.runner = buildRunner(SKINS[i] ?? SKINS[0]);
     this.runner.root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
@@ -623,6 +737,10 @@ export class Game {
         case "KeyH":
         case "KeyB":
           this.tryHover();
+          break;
+        case "KeyF":
+        case "KeyQ":
+          this.tryFly();
           break;
         case "KeyV":
         case "KeyC": {
@@ -721,6 +839,7 @@ export class Game {
     p.prevLane = p.lane;
     p.lane = nl;
     audio.swipe();
+    this.tutAct("lane");
   }
 
   private jump() {
@@ -733,6 +852,8 @@ export class Game {
       p.grounded = false;
       p.rolling = 0;
       this.stats.jumps++;
+      this.tutAct("jump");
+      if (this.power.hover > 0) this.flipKind = (this.flipKind + 1) % 2;
       audio.jump(boots);
       for (let i = 0; i < 6; i++)
         this.dust.spawn(p.x + (Math.random() - 0.5) * 0.5, p.y + 0.05, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 2, 0.8 + Math.random(), 1 + Math.random() * 2, 0.5, 0.35, 0.33, 0.3);
@@ -746,6 +867,7 @@ export class Game {
     if (this.power.jet > 0 || this.skyMode === 1) return;
     if (p.grounded) {
       if (p.rolling <= 0) {
+        this.tutAct("roll");
         p.rolling = 0.62;
         this.stats.rolls++;
         audio.roll();
@@ -758,7 +880,7 @@ export class Game {
 
   tryHover() {
     if (this.state !== "playing" || this.power.hover > 0 || this.power.jet > 0 || this.skyMode > 0) return;
-    if (!this.events.onHoverRequest()) {
+    if (!this.tut && !this.events.onHoverRequest()) {
       this.toast({ text: "NO HOVERBOARDS", sub: "Grab one in the shop or find a token!", color: "#ff7a7a" });
       return;
     }
@@ -773,6 +895,11 @@ export class Game {
     this.powerMax.hover = t;
     this.hoverHits = b.hits;
     this.stats.hover++;
+    {
+      const gc = new THREE.Color(b.glow);
+      this.trail = [gc.r * 2.4, gc.g * 2.4, gc.b * 2.4];
+    }
+    this.tutAct("hover");
     audio.hover();
     this.shake = Math.max(this.shake, 0.3);
     for (let i = 0; i < 20; i++) {
@@ -792,9 +919,16 @@ export class Game {
     this.events.onState(s);
   }
 
-  enterMenu() {
-    this.clearWorld();
+  goMenu() {
+    if (this.state === "over") this.beginRewind({ kind: "menu" });
+    else this.enterMenu();
+  }
+
+  enterMenu(keepWorld = false) {
+    if (!keepWorld) this.clearWorld();
     this.speed = 0;
+    this.inTunnel = false;
+    this.menuT = 0;
     this.resetPowers();
     this.player.lane = 1;
     this.player.prevLane = 1;
@@ -814,10 +948,15 @@ export class Game {
     this.setState("menu");
     audio.setWind(0, false);
     // random showcase backdrop
-    const nz = ZONES[rnd(ZONES.length)];
-    this.menuZone = nz;
-    this.populateAllChunks();
-    this.setWeather(BIOMES[nz].weather);
+    if (keepWorld) {
+      this.menuZone = this.zoneId;
+      this.setWeather(BIOMES[this.zoneId]?.weather ?? "none");
+    } else {
+      const nz = ZONES[rnd(ZONES.length)];
+      this.menuZone = nz;
+      this.populateAllChunks();
+      this.setWeather(BIOMES[nz].weather);
+    }
   }
 
   private resetPowers() {
@@ -825,7 +964,15 @@ export class Game {
     this.hoverHits = 0;
   }
 
-  start(opts: { head?: boolean } = {}) {
+  start(opts: { head?: boolean; tutorial?: boolean } = {}) {
+    if (this.state === "over") {
+      this.beginRewind({ kind: "play", opts });
+      return;
+    }
+    this.startNow(opts);
+  }
+
+  private startNow(opts: { head?: boolean; tutorial?: boolean }) {
     audio.init();
     audio.resume();
     this.clearWorld();
@@ -833,8 +980,14 @@ export class Game {
     this.distance = 0;
     this.scoreF = 0;
     this.coinsF = 0;
-    this.cursor = -70;
+    this.cursor = opts.tutorial ? -30 : -70;
     this.rows = 0;
+    this.passedCount = 0;
+    this.baseSp = opts.tutorial ? 9 : BASE_SPEED;
+    this.skyCharges = 3;
+    this.timeScale = 1;
+    this.inTunnel = false;
+    this.tut = null;
     this.safe = 1;
     this.streak = 0;
     this.slowT = 0;
@@ -880,12 +1033,13 @@ export class Game {
     this.guard.root.visible = false;
     this.speed = 0;
     this.menuZone = "city";
-    this.populateAllChunks();
+    if (this.chunks.some((c) => c.biome !== "city" || !c.variant)) this.populateAllChunks();
     this.setWeather("none");
     this.setState("playing");
     audio.startMusic();
     this.emitHud(true);
-    if (opts.head) {
+    if (opts.tutorial) this.beginTutorial();
+    if (opts.head && !opts.tutorial) {
       const t = 3 + this.mods.head;
       this.power.jet = t;
       this.powerMax.jet = t;
@@ -922,7 +1076,7 @@ export class Game {
   quit() {
     const r = this.buildResult();
     audio.stopMusic();
-    this.enterMenu();
+    this.beginRewind({ kind: "menu" });
     this.events.onQuit(r);
   }
 
@@ -996,6 +1150,258 @@ export class Game {
     this.setWeather(b.weather);
   }
 
+  // ===================================================================== v3 helpers
+  private part(o: Obstacle, name: string): THREE.Object3D | undefined {
+    let v = o.parts[name];
+    if (v === undefined) {
+      v = o.mesh.getObjectByName(name) ?? null;
+      o.parts[name] = v;
+    }
+    return v ?? undefined;
+  }
+
+  private disposeRunner(r: Runner) {
+    r.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (!(m as THREE.SkinnedMesh).isSkinnedMesh) m.geometry?.dispose();
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mm of mats) mm?.dispose();
+    });
+  }
+
+  tryFly() {
+    if (this.state !== "playing" || this.skyMode > 0 || this.power.jet > 0) return;
+    if (this.tut && !(this.tut.wait && this.tut.need === "fly")) return;
+    if (this.skyCharges <= 0 && !this.tut) {
+      this.toast({ text: "NO FLIGHTS LEFT", sub: "3 free flights per run — or grab a Sky Dive token", color: "#ff7a7a" });
+      return;
+    }
+    let blocked = this.forced !== null || this.inTunnel || this.inTunnelAhead();
+    for (const o of this.obstacles) if (o.kind === "tunnel" && o.z + o.len / 2 > -45 && o.z - o.len / 2 < 14) blocked = true;
+    if (blocked) {
+      this.toast({ text: "CAN'T FLY HERE", sub: "Not inside tunnels or other dimensions", color: "#ffd23b" });
+      return;
+    }
+    if (this.power.hover > 0) {
+      this.power.hover = 0;
+      this.hoverHits = 0;
+    }
+    if (!this.tut) this.skyCharges--;
+    this.startDive();
+    if (!this.tut) this.toast({ text: `✈ ${this.skyCharges} FREE FLIGHT${this.skyCharges === 1 ? "" : "S"} LEFT`, color: "#7fd8ff" });
+  }
+
+  // ------------------------------------------------------------------ interactive tutorial (new players)
+  private beginTutorial() {
+    this.tut = { step: 0, phase: "intro", wait: false, need: "", t: 0, obs: {} };
+    this.tutRows = 0;
+    this.emitTut("intro");
+  }
+
+  private emitTut(kind: TutKind) {
+    const T = TUT_TEXT[kind];
+    const step = this.tut ? Math.min(5, this.tut.step + 1) : 5;
+    this.events.onTutorial({ step, total: 5, kind, title: T.title, text: T.text, wait: !!this.tut?.wait });
+  }
+
+  skipTutorial() {
+    this.endTutorial(true);
+  }
+
+  private endTutorial(done: boolean) {
+    if (!this.tut) return;
+    this.tut = null;
+    this.timeScale = 1;
+    this.rows = 3;
+    this.passedCount = 0;
+    this.events.onTutorial(null);
+    if (done) {
+      this.events.onTutorialDone();
+      this.toast({ text: "YOU'RE READY!", sub: "Speed builds as you clear obstacles", color: "#7dff6a", big: true });
+    }
+  }
+
+  private tutPrompt(kind: TutKind) {
+    const t = this.tut!;
+    t.phase = "wait";
+    t.wait = true;
+    t.need = kind;
+    this.emitTut(kind);
+  }
+
+  private tutDone() {
+    const t = this.tut!;
+    t.step++;
+    t.wait = false;
+    t.need = "";
+    this.timeScale = 1;
+    this.events.onTutorial(null);
+    this.toast({ text: "NICE!", color: "#7dff6a" });
+    const next = TUT_STEPS[t.step];
+    if (next === "hover") {
+      t.phase = "gap";
+      t.t = 1.4;
+    } else if (next === "fly") {
+      t.phase = "gap";
+      t.t = 2.8;
+    } else t.phase = "approach";
+  }
+
+  private tutAct(kind: string) {
+    const t = this.tut;
+    if (!t || !t.wait || t.need !== kind) return;
+    if (kind === "fly") {
+      t.phase = "flying";
+      t.t = 0;
+      t.step++;
+      t.wait = false;
+      t.need = "";
+      this.timeScale = 1;
+      this.events.onTutorial(null);
+      return;
+    }
+    this.tutDone();
+  }
+
+  private tutTick(dt: number) {
+    if (!this.tut) {
+      this.timeScale = 1;
+      return;
+    }
+    const target = this.tut.wait && this.state === "playing" ? 0.012 : 1;
+    this.timeScale += (target - this.timeScale) * (1 - Math.exp(-(target < 1 ? 7 : 12) * dt));
+  }
+
+  private tutUpdate(dt: number) {
+    const t = this.tut!;
+    const kind = TUT_STEPS[t.step];
+    if (t.phase === "intro") {
+      t.t += dt;
+      if (t.t > 3) {
+        t.phase = "approach";
+        this.events.onTutorial(null);
+      }
+      return;
+    }
+    if (t.phase === "flying") {
+      t.t += dt;
+      if (this.skyMode === 0 && t.t > 1) this.endTutorial(true);
+      return;
+    }
+    if (t.phase === "wait") return;
+    if (t.phase === "gap") {
+      t.t -= dt;
+      if (t.t <= 0 && kind) this.tutPrompt(kind);
+      return;
+    }
+    if (kind === "lane" || kind === "jump" || kind === "roll") {
+      const o = t.obs[kind];
+      if (!o) return;
+      if (o.z + o.len / 2 > -(this.speed * 0.36 + 0.5)) {
+        if (kind === "lane" && this.player.lane !== o.lane) this.tutDone();
+        else this.tutPrompt(kind);
+      }
+    }
+  }
+
+  private spawnTutorialRow(z0: number): number {
+    if (this.skyMode > 0 && this.skyT < 1.8) return 14;
+    const n = this.tutRows++;
+    const T = this.tut;
+    const last = () => this.obstacles[this.obstacles.length - 1];
+    if (T && n === 1) {
+      const l = this.player.lane;
+      const len = this.addTrain(l, z0, 2, 0, false);
+      T.obs.lane = last();
+      for (let o = 0; o < 3; o++) if (o !== l) this.coinLine(o, z0, z0 - len, 0.9, 2.2);
+      return len + 6;
+    }
+    if (T && n === 2) {
+      for (let l = 0; l < 3; l++) this.addLow(l, z0 - 2);
+      T.obs.jump = last();
+      this.coinArc(1, z0 - 2);
+      return 9;
+    }
+    if (T && n === 3) {
+      for (let l = 0; l < 3; l++) this.addOver(l, z0 - 2);
+      T.obs.roll = last();
+      for (let l = 0; l < 3; l++) this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
+      return 9;
+    }
+    return this.rowCoins(z0);
+  }
+
+  // ------------------------------------------------------------------ cinematic rewind (death -> start / menu)
+  private beginRewind(next: { kind: "menu" } | { kind: "play"; opts: { head?: boolean; tutorial?: boolean } }) {
+    this.rewindNext = next;
+    this.rewindT = 0;
+    this.resetPowers();
+    this.skyMode = 0;
+    this.stumbleT = 0;
+    this.inTunnel = false;
+    this.guard.root.visible = false;
+    this.runner.jet.visible = false;
+    this.runner.board.visible = false;
+    this.runner.chute.visible = false;
+    this.cloudSprites.forEach((c) => (c.visible = false));
+    this.showcaseNow.x = 0.5;
+    this.showcaseNow.y = 0.5;
+    for (const o of this.obstacles) if (!(o.drop && o.drop.state === 0)) o.mesh.visible = true;
+    const p = this.player;
+    p.lane = 1;
+    p.prevLane = 1;
+    p.rolling = 0;
+    audio.stopMusic();
+    audio.setWind(0, false);
+    audio.swipe();
+    this.setState("rewind");
+  }
+
+  private updateRewind(dt: number) {
+    this.rewindT += dt;
+    const u = clamp(this.rewindT / REWIND_T, 0, 1);
+    const v = REWIND_V * Math.pow(Math.sin(Math.PI * u), 0.75);
+    const dz = -v * dt;
+    this.speed = v;
+    this.scroll(dz, dt);
+    this.updateCoins(dt, dz, 0.2, true);
+    this.updatePickups(dt, dz);
+    this.updateObstacleLogic(dt);
+    const p = this.player;
+    const k = 1 - Math.exp(-7 * dt);
+    p.x += (0 - p.x) * k;
+    p.y *= Math.exp(-9 * dt);
+    p.vy = 0;
+    p.grounded = true;
+    p.tilt += (0 - p.tilt) * k;
+    p.phase -= dt * (7 + v * 0.22);
+    // streaking time-rewind sparks
+    if (v > 12) {
+      for (let i = 0; i < 2; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 7, 0.4 + Math.random() * 3.5, -8 - Math.random() * 20, 0, 0, 0, 0.35, 0.4, 1.5, 2.2, 0);
+    }
+    if (u >= 1) {
+      const n = this.rewindNext;
+      this.rewindNext = null;
+      this.speed = 0;
+      audio.land();
+      if (n && n.kind === "play") this.startNow(n.opts);
+      else this.enterMenu(this.forced === null);
+    }
+  }
+
+  // ------------------------------------------------------------------ living menu backdrop
+  private menuSpawn(dt: number) {
+    this.menuT -= dt;
+    if (this.menuT > 0) return;
+    this.menuT = 2.4 + Math.random() * 3.4;
+    const lane = Math.random() < 0.5 ? 0 : 2;
+    const r = Math.random();
+    if (r < 0.4) this.addTrain(lane, -215, 2 + rnd(3), rnd(6), Math.random() < 0.5, 22 + rnd(16), Math.random() < 0.35);
+    else if (r < 0.75) this.coinLine(lane, -170, -205, 0.9, 2.2);
+    else this.coinArc(lane, -185, 3.6);
+  }
+
   // ===================================================================== pooling
   private acquire(key: string, make: () => THREE.Group) {
     const arr = this.pools.get(key);
@@ -1020,7 +1426,7 @@ export class Game {
   private addObstacle(kind: ObKind, lane: number, z: number, len: number, halfW: number, key: string, make: () => THREE.Group, extra = 0, topH = 0, data = 0) {
     const mesh = this.acquire(key, make);
     mesh.position.set(laneX(lane), 0, z);
-    const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null };
+    const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
     this.obstacles.push(o);
     return o;
   }
@@ -1101,7 +1507,7 @@ export class Game {
   }
 
   private maybePickup(lane: number, z: number, chance: number) {
-    if (this.skyMode > 0) return;
+    if (this.skyMode > 0 || this.tut) return;
     if (Math.random() > chance * this.mods.luck) return;
     const special = !this.forced && !this.inTunnelAhead() && this.power.jet <= 0;
     const w: Array<[PickupKind, number]> = [
@@ -1161,14 +1567,14 @@ export class Game {
       coins: 1.2 - d * 0.5,
       low: 1.5,
       over: 1.3,
-      train: 3.4 + d,
-      trainwall: d > 0.03 ? 1.3 + d : 0.3,
-      convoy: 1.0 + d,
+      train: 4.6 + d,
+      trainwall: d > 0.02 ? 1.9 + d : 0.5,
+      convoy: 1.6 + d,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 1.9 + d * 1.6,
-      express: d > 0.02 ? 1.0 + d * 1.2 : 0,
-      crawler: 1.2,
+      oncoming: 3.2 + d * 1.6,
+      express: d > 0.01 ? 1.7 + d * 1.2 : 0,
+      crawler: 2.0,
       barrels: d > 0.01 ? 1.1 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
@@ -1179,6 +1585,12 @@ export class Game {
       vent: d > 0.04 ? 0.6 : 0,
       drop: d > 0.08 ? 0.7 : 0,
       tunnel: 0.9,
+      vehicles: 1.3,
+      crates: 1.4,
+      jersey: d > 0.01 ? 1.0 : 0.5,
+      beam: 1.2,
+      handcar: d > 0.03 ? 1.0 : 0,
+      yard: d > 0.05 ? 1.0 : 0,
     };
     if (inTun) {
       W.swing = 0;
@@ -1217,6 +1629,11 @@ export class Game {
       W.swing = 0;
       W.express = 0;
       W.crawler = 0;
+    }
+    if (mine || rift) {
+      W.vehicles = 0;
+      W.handcar = 0;
+      W.yard = 0;
     }
     let tot = 0;
     for (const k in W) tot += W[k];
@@ -1273,6 +1690,18 @@ export class Game {
         return this.rowDrop(z0);
       case "tunnel":
         return this.rowTunnel(z0, b);
+      case "vehicles":
+        return this.rowVehicles(z0, d);
+      case "crates":
+        return this.rowCrates(z0, d);
+      case "jersey":
+        return this.rowJersey(z0, d);
+      case "beam":
+        return this.rowBeam(z0, d);
+      case "handcar":
+        return this.rowHandcar(z0, d);
+      case "yard":
+        return this.rowYard(z0);
       default:
         return this.rowCoins(z0);
     }
@@ -1403,7 +1832,7 @@ export class Game {
   private rowMovers(z0: number, d: number, fast: boolean) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const two = d > 0.08 && Math.random() < 0.5;
+    const two = d > 0.02 && Math.random() < 0.58;
     const blocked = two ? others : [others[rnd(2)]];
     const sp = Math.max(this.speed, 20);
     const pal = rnd(6);
@@ -1558,7 +1987,7 @@ export class Game {
     const o = this.addBlock(lane, z0 - 2, v);
     o.drop = { state: 0, y: 24, vy: 0 };
     o.mesh.visible = false;
-    const m = o.mesh.getObjectByName("mark");
+    const m = this.part(o, "mark");
     if (m) m.visible = true;
     for (let l = 0; l < 3; l++) if (l !== lane) this.coinLine(l, z0, z0 - 12, 0.9, 2);
     return 14;
@@ -1587,6 +2016,101 @@ export class Game {
     this.tunnelEnd = z0 - 2 - len;
     this.coinLine(rnd(3), z0, z0 - 8, 0.9);
     return 8;
+  }
+
+  /** buses & cargo containers: the container is climbable, the bus is a wall */
+  private rowVehicles(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const two = Math.random() < 0.4 + d * 0.3;
+    const blocked = two ? others : [pick(others)];
+    let maxLen = 0;
+    for (const l of blocked) {
+      const bus = Math.random() < 0.5;
+      const v = rnd(5);
+      const len = bus ? BUS_LEN : BOX_LEN;
+      const h = bus ? BUS_H : BOX_H;
+      this.addObstacle("block", l, z0 - 1 - len / 2, len, 1.15, bus ? `bus${v % 4}` : `box${v}`, () => (bus ? makeBus(v) : makeContainer(v)), 0, h);
+      if (!bus && Math.random() < 0.7) this.coinLine(l, z0 - 1, z0 - len, h + 0.9, 1.6);
+      maxLen = Math.max(maxLen, len + 1);
+    }
+    this.coinLine(free, z0, z0 - maxLen - 3, 0.9, 2.1);
+    this.safe = free;
+    return maxLen + 5;
+  }
+
+  private rowCrates(z0: number, d: number) {
+    const count = 1 + rnd(d > 0.3 ? 3 : 2);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      this.addObstacle("low", l, z0 - 2, 1.1, 1.2, "crates", () => makeCrates());
+      this.coinArc(l, z0 - 2);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    if (free.length) this.coinLine(free[0], z0, z0 - 5, 0.9);
+    return 7;
+  }
+
+  /** concrete barriers in a zig-zag chicane */
+  private rowJersey(z0: number, d: number) {
+    const a = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, 2);
+    const b = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, d > 0.2 ? 2 : 1);
+    for (const l of a) this.addObstacle("low", l, z0 - 2, 0.8, 1.2, "jersey", () => makeJersey());
+    for (const l of b) this.addObstacle("low", l, z0 - 12, 0.8, 1.2, "jersey", () => makeJersey());
+    const fa = [0, 1, 2].find((l) => !a.includes(l))!;
+    this.coinLine(fa, z0, z0 - 6, 0.9, 2);
+    const fb = [0, 1, 2].filter((l) => !b.includes(l));
+    this.coinLine(fb[rnd(fb.length)], z0 - 8, z0 - 16, 0.9, 2);
+    return 17;
+  }
+
+  /** overhead gantry beams: slide under */
+  private rowBeam(z0: number, d: number) {
+    const count = 1 + rnd(d > 0.3 ? 3 : 2);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      this.addObstacle("over", l, z0 - 2, 0.7, 1.3, "beam", () => makeBeam());
+      this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
+    }
+    return 7;
+  }
+
+  /** rail trolleys rolling toward you */
+  private rowHandcar(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const blocked = Math.random() < 0.4 + d * 0.3 ? others : [pick(others)];
+    const sp = Math.max(this.speed, 20);
+    for (const l of blocked) {
+      const extra = 9 + rnd(5);
+      const n = 1 + rnd(2);
+      for (let i = 0; i < n; i++) {
+        const zs = (z0 - 2 - i * 11 - rnd(6)) * ((sp + extra) / sp);
+        this.addObstacle("low", l, zs, 2.2, 0.95, "handcar", () => makeHandcar(), extra, 0, 20);
+      }
+    }
+    this.coinLine(free, z0, z0 - 18, 0.9, 2.1);
+    this.safe = free;
+    return 21;
+  }
+
+  /** rail-yard mix: every lane gets crates, a beam, a barrier or stays open */
+  private rowYard(z0: number) {
+    const kinds = [0, 1, 2].map(() => rnd(4));
+    if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
+    for (let l = 0; l < 3; l++) {
+      const k = kinds[l];
+      if (k === 1) {
+        this.addObstacle("low", l, z0 - 2, 1.1, 1.2, "crates", () => makeCrates());
+        this.coinArc(l, z0 - 2);
+      } else if (k === 2) {
+        this.addObstacle("over", l, z0 - 2, 0.7, 1.3, "beam", () => makeBeam());
+      } else if (k === 3) {
+        this.addObstacle("low", l, z0 - 2, 0.8, 1.2, "jersey", () => makeJersey());
+        this.coinArc(l, z0 - 2);
+      } else this.coinLine(l, z0, z0 - 7, 0.9);
+    }
+    return 9;
   }
 
   private rowAir(z0: number) {
@@ -1663,9 +2187,11 @@ export class Game {
     const p = this.player;
     this.runTime += dt;
     if (this.reviveRamp < 1) this.reviveRamp = Math.min(1, this.reviveRamp + dt / 1.2);
-    const target = BASE_SPEED + (MAX_SPEED - BASE_SPEED) * (1 - Math.exp(-this.runTime / 90));
-    const ramp = Math.min(1, this.runTime / 1.3);
-    let speed = target * (0.25 + 0.75 * ramp * ramp) * (0.4 + 0.6 * this.reviveRamp);
+    // speed builds naturally with every obstacle the runner clears
+    const target = BASE_SPEED + (MAX_SPEED - BASE_SPEED) * (1 - Math.exp(-this.passedCount / 130));
+    this.baseSp += (target - this.baseSp) * (1 - Math.exp(-1.6 * dt));
+    const ramp = Math.min(1, this.runTime / 1.6);
+    let speed = (this.tut ? 9 : this.baseSp) * (0.25 + 0.75 * ramp * ramp) * (0.4 + 0.6 * this.reviveRamp);
     if (this.headT > 0) {
       speed *= 1.3;
       this.headT -= dt;
@@ -1725,9 +2251,9 @@ export class Game {
     // spawn
     while (this.cursor > SPAWN_Z) {
       const d = clamp(this.distance / 5000, 0, 1);
-      const gap = 8 + Math.max(speed, 22) * (0.95 - 0.3 * d);
+      const gap = this.tut ? 14 : 8 + Math.max(speed, 22) * (0.95 - 0.3 * d);
       const z0 = this.cursor - gap;
-      const len = this.spawnRow(z0);
+      const len = this.tut ? this.spawnTutorialRow(z0) : this.spawnRow(z0);
       this.cursor = z0 - len;
     }
 
@@ -1767,6 +2293,13 @@ export class Game {
         p.y = ground;
         if (!p.grounded && p.vy < -6) {
           audio.land();
+          if (this.power.hover > 0) {
+            const tr = this.trail;
+            for (let i = 0; i < 16; i++) {
+              const a = Math.random() * TAU;
+              this.sparks.spawn(p.x + Math.cos(a) * 0.4, p.y + 0.12, Math.sin(a) * 0.5, Math.cos(a) * 3, 0.5 + Math.random() * 1.6, Math.sin(a) * 2, 0.5, tr[0], tr[1], tr[2], 4);
+            }
+          }
           for (let i = 0; i < 7; i++)
             this.dust.spawn(p.x + (Math.random() - 0.5) * 0.6, p.y + 0.05, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 3, 0.6 + Math.random(), 1 + Math.random() * 2, 0.5, 0.3, 0.28, 0.25);
         }
@@ -1832,8 +2365,11 @@ export class Game {
       }
       this.dustT -= dt;
       if (this.dustT <= 0) {
-        this.dustT = 0.05;
-        if (this.power.hover > 0) this.sparks.spawn(p.x + (Math.random() - 0.5) * 0.3, p.y + 0.1, 0.4, 0, -0.5, 2, 0.35, 0.3, 1.5, 2.0, 0);
+        this.dustT = this.power.hover > 0 ? 0.022 : 0.05;
+        if (this.power.hover > 0) {
+          const tr = this.trail;
+          for (let k = 0; k < 2; k++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 0.4 - p.tilt * 0.5 * k, p.y + 0.08 + Math.random() * 0.08, 0.7 + k * 0.25, (Math.random() - 0.5) * 0.8 + p.tilt * 1.5, 0.3 + Math.random() * 0.6, 0, 0.6, tr[0], tr[1], tr[2], 0);
+        }
         else this.dust.spawn(p.x + (Math.random() - 0.5) * 0.3, p.y + 0.06, 0.2, (Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 0.6, 1.0, 0.55, 0.28, 0.26, 0.23);
       }
     } else {
@@ -1848,7 +2384,8 @@ export class Game {
       for (let i = 0; i < 2; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 2, p.y + 0.5 + (Math.random() - 0.5) * 1.5, 1 + Math.random(), 0, 0, 14, 0.35, 1.2, 1.6, 2.0, 0);
     }
 
-    audio.intensity = clamp((speed - 17) / 20, 0, 1);
+    if (this.tut) this.tutUpdate(dt);
+    audio.intensity = clamp((speed - 11) / 22, 0, 1);
     audio.setWind(clamp(speed / MAX_SPEED, 0, 1), true);
 
     this.emitHud(false, dt);
@@ -1936,8 +2473,13 @@ export class Game {
   private scroll(dz: number, dt: number) {
     for (const c of this.chunks) {
       c.group.position.z += dz;
-      if (c.group.position.z > CHUNK_LEN * 1.5) {
-        c.group.position.z -= NUM_CHUNKS * CHUNK_LEN;
+      if (dz >= 0) {
+        if (c.group.position.z > CHUNK_LEN * 1.5) {
+          c.group.position.z -= NUM_CHUNKS * CHUNK_LEN;
+          this.populateChunk(c);
+        }
+      } else if (c.group.position.z < CHUNK_LEN * 1.5 - NUM_CHUNKS * CHUNK_LEN) {
+        c.group.position.z += NUM_CHUNKS * CHUNK_LEN;
         this.populateChunk(c);
       }
     }
@@ -1945,9 +2487,9 @@ export class Game {
     if (this.tunnelEnd !== 0) this.tunnelEnd += dz;
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       const o = this.obstacles[i];
-      o.z += dz + o.extra * dt;
+      o.z += dz + (dz >= 0 ? o.extra * dt : 0);
       o.mesh.position.z = o.z;
-      if (o.z - o.len / 2 > 24) this.releaseObstacle(i);
+      if (o.z - o.len / 2 > 24 || o.z + o.len / 2 < SPAWN_Z - 60) this.releaseObstacle(i);
     }
     this.sparks.update(dt, dz);
     this.dust.update(dt, dz);
@@ -1959,22 +2501,26 @@ export class Game {
   private updateObstacleLogic(dt: number) {
     const p = this.player;
     for (const o of this.obstacles) {
-      if (o.kind === "train" && o.moving && !o.warned && o.z - o.len / 2 > -165) {
+      if (!o.passed && o.z + o.len / 2 > 1) {
+        o.passed = true;
+        if (this.state === "playing" && !this.tut && o.kind !== "gate" && o.kind !== "tunnel" && o.kind !== "portal" && o.kind !== "ramp") this.passedCount++;
+      }
+      if (o.kind === "train" && o.moving && !o.warned && this.state === "playing" && o.z - o.len / 2 > -165) {
         o.warned = true;
         audio.horn();
       }
       if (o.kind === "laser") {
         const t = (this.time + o.phase) % 2.6;
         const on = t < 1.7;
-        const beam = o.mesh.getObjectByName("beam");
-        const tele = o.mesh.getObjectByName("tele");
-        const glow = o.mesh.getObjectByName("beamGlow");
+        const beam = this.part(o, "beam");
+        const tele = this.part(o, "tele");
+        const glow = this.part(o, "beamGlow");
         if (beam) beam.visible = on;
         if (glow) glow.visible = on;
         if (tele) tele.visible = !on;
         o.hit = o.hit && on;
       } else if (o.kind === "swing") {
-        const pend = o.mesh.getObjectByName("pend");
+        const pend = this.part(o, "pend");
         if (pend) pend.rotation.z = Math.sin(((this.time + o.phase) * Math.PI * 2) / 2.8) * 0.46;
       } else if (o.kind === "vent") {
         const t = (this.time + o.phase) % 3.0;
@@ -1987,18 +2533,18 @@ export class Game {
           this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.8, 0.3, o.z + (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, 4 + Math.random() * 3, 0, 0.7, 0.9, 0.95, 1.0, -0.5);
         }
       } else if (o.kind === "low" && o.data === 7) {
-        const sp = o.mesh.getObjectByName("spin");
+        const sp = this.part(o, "spin");
         if (sp) sp.rotation.x += dt * 9;
       } else if (o.kind === "low" && o.data === 9) {
         o.lane = 1 + Math.sin((this.time + o.phase) * 1.5) * 1.15;
         o.mesh.position.x = laneX(o.lane);
-        const bc = o.mesh.getObjectByName("beacon");
+        const bc = this.part(o, "beacon");
         if (bc) bc.visible = Math.floor(this.time * 8) % 2 === 0;
       } else if (o.kind === "low" && (o.data === 8 || o.data === 18)) {
         const t = (this.time + o.phase) % 3.2;
         const up = t > 1.7;
         o.data = up ? 18 : 8;
-        const arm = o.mesh.getObjectByName("arm");
+        const arm = this.part(o, "arm");
         if (arm) arm.rotation.z += ((up ? 1.25 : 0) - arm.rotation.z) * Math.min(1, dt * 9);
         const flash = !up || t > 1.5 ? (Math.floor(this.time * 6) % 2 === 0 ? 2.4 : 0.2) : 0.1;
         o.mesh.children.forEach((c) => {
@@ -2006,10 +2552,10 @@ export class Game {
         });
         if (up) o.hit = false;
       } else if (o.kind === "portal") {
-        const sw = o.mesh.getObjectByName("swirl");
+        const sw = this.part(o, "swirl");
         if (sw) sw.rotation.z += dt * 2.4;
-        const r1 = o.mesh.getObjectByName("ring");
-        const r2 = o.mesh.getObjectByName("ring2");
+        const r1 = this.part(o, "ring");
+        const r2 = this.part(o, "ring2");
         if (r1) r1.rotation.z -= dt * 0.8;
         if (r2) r2.rotation.z += dt * 1.6;
         if (!o.hit && Math.abs(p.x - laneX(o.lane)) < 1.5 && o.z - o.len / 2 < 0.3 && o.z + o.len / 2 > -0.3 && p.y < 4.6 && this.skyMode === 0) {
@@ -2026,7 +2572,7 @@ export class Game {
       }
       if (o.drop) {
         const dr = o.drop;
-        const mark = o.mesh.getObjectByName("mark") as THREE.Mesh | undefined;
+        const mark = this.part(o, "mark") as THREE.Mesh | undefined;
         if (dr.state === 0 && o.z > -Math.max(46, this.speed * 1.9)) {
           dr.state = 1;
           o.mesh.visible = true;
@@ -2061,11 +2607,15 @@ export class Game {
     const hw = 0.3;
     const hz = 0.32;
     let ground = 0;
-    const tol = 0.42 + Math.max(0, -p.vy) * dt;
+    const tol = 0.5 + Math.max(0, -p.vy) * dt;
     for (const o of this.obstacles) {
       const zMin = o.z - o.len / 2;
       const zMax = o.z + o.len / 2;
-      if (zMax < -hz || zMin > hz) continue;
+      const solid = o.kind === "train" || o.kind === "block" || o.kind === "ramp";
+      const sm = solid ? 0.55 : hz; // roofs keep supporting you a little past their edge: no phantom falls
+      if (zMax < -sm || zMin > sm) continue;
+      const inHz = !(zMax < -hz || zMin > hz);
+      if (!solid && !inHz) continue;
       if (o.kind === "tunnel" || o.kind === "gate" || o.kind === "portal") continue;
       const xc = laneX(o.lane);
       if (o.kind === "swing") {
@@ -2091,14 +2641,15 @@ export class Game {
       if (o.kind === "ramp") {
         const t = clamp(zMax / o.len, 0, 1);
         const hgt = TRAIN_TOP * t;
-        if (p.y >= hgt - tol) ground = Math.max(ground, hgt);
-        else this.hit(o, "side");
+        const rampTol = (this.speed * dt * TRAIN_TOP) / o.len;
+        if (p.y >= hgt - tol - rampTol) ground = Math.max(ground, hgt);
+        else if (inHz) this.hit(o, "side");
       } else if (o.kind === "train" || o.kind === "block") {
         if (o.drop && o.drop.state < 2) continue;
         if (p.y >= o.topH - tol) {
           ground = Math.max(ground, o.topH);
           if (o.kind === "train") this.onRoof = true;
-        } else {
+        } else if (inHz) {
           const depth = zMax + hz;
           this.hit(o, depth < (o.moving ? 2.4 : 1.0) ? "front" : "side");
         }
@@ -2169,7 +2720,7 @@ export class Game {
   }
 
   private hit(o: Obstacle, type: "front" | "side") {
-    if (this.inv > 0 || this.state !== "playing") return;
+    if (this.inv > 0 || this.state !== "playing" || this.tut) return;
     if (this.absorb()) {
       if (type === "side") o.hit = true;
       o.hit = true;
@@ -2200,7 +2751,7 @@ export class Game {
   }
 
   private crash(fall: boolean) {
-    if (this.state !== "playing") return;
+    if (this.state !== "playing" || this.tut) return;
     if (this.inv > 0 && !fall) return;
     if (!fall && this.absorb()) return;
     if (fall && (this.hoverHits > 0 || this.shield > 0)) {
@@ -2272,6 +2823,7 @@ export class Game {
   private startDive() {
     const p = this.player;
     this.skyMode = 1;
+    this.tutAct("fly");
     this.skyT = 0;
     this.power.dive = T_UP + T_DIVE;
     this.powerMax.dive = T_UP + T_DIVE;
@@ -2307,6 +2859,7 @@ export class Game {
       if (r.newBest) this.best = r.score;
       // clear the foreground so the result view isn't blocked by hazards
       for (const o of this.obstacles) if (o.z + o.len / 2 > 1 && o.z - o.len / 2 < 12) o.mesh.visible = false;
+      this.inTunnel = false;
       this.setState("over");
       this.events.onGameOver(r);
     }
@@ -2320,7 +2873,7 @@ export class Game {
       const c = this.coins[i];
       if (!c.alive) continue;
       c.z += dz;
-      if (c.z > 18) {
+      if (c.z > 18 || c.z < -245) {
         c.alive = false;
         this.coinMesh.setMatrixAt(i, this.zeroMatrix);
         continue;
@@ -2380,7 +2933,7 @@ export class Game {
       const ring2 = pk.mesh.getObjectByName("ring2");
       if (ring) ring.rotation.set(this.time * 1.5, this.time * 2.1, 0);
       if (ring2) ring2.rotation.set(this.time * 1.1, this.time * 1.3 + 1, 0);
-      if (pk.z > 18) {
+      if (pk.z > 18 || pk.z < -245) {
         this.scene.remove(pk.mesh);
         this.pickups.splice(i, 1);
         continue;
@@ -2513,6 +3066,7 @@ export class Game {
       todN: base / 3,
       alt: Math.max(0, Math.round(this.player.y)),
       inTunnel: this.inTunnel,
+      sky: this.skyCharges,
     });
   }
 
@@ -2563,7 +3117,7 @@ export class Game {
     }
     const night = t.night;
     const sk = b.sky;
-    const tint = (c: number, keep: boolean) => new THREE.Color(c).multiplyScalar(keep ? 1 : 1 - night * 0.7);
+    const tint = (c: number, keep: boolean) => this._tc.set(c).multiplyScalar(keep ? 1 : 1 - night * 0.7);
     if (sk) {
       bio.top.lerp(tint(sk.top, !!sk.keepNight), k);
       bio.mid.lerp(tint(sk.mid, !!sk.keepNight), k);
@@ -2573,7 +3127,7 @@ export class Game {
     bio.fog.lerp(tint(b.fog, b.id === "neon" || b.id === "mine" || b.id === "rift"), k);
     bio.fogK += (b.fogK - bio.fogK) * k;
     bio.dark += (clamp(b.dark + this.tunnelK * 0.78, 0, 0.92) - bio.dark) * k;
-    const tgtTun = this.inTunnel ? 1 : 0;
+    const tgtTun = this.inTunnel && (this.state === "playing" || this.state === "dying" || this.state === "paused") ? 1 : 0;
     this.tunnelK += (tgtTun - this.tunnelK) * (1 - Math.exp(-4 * dt));
 
     t.top.lerp(bio.top, bio.k);
@@ -2603,7 +3157,7 @@ export class Game {
     this.scene.environmentIntensity = t.env * (1 - dk * 0.8);
     this.renderer.toneMappingExposure = t.exposure * (1 + dk * 0.25);
     this.assets.setEmissive(Math.max(t.night, dk * 0.9));
-    if (this.bloom) this.bloom.strength = 0.38 + Math.max(t.night, dk) * 0.4;
+    if (this.bloom) this.bloom.strength = 0.14 + Math.max(t.night, dk) * 0.14;
   }
 
   private updateCharacters(dt: number) {
@@ -2615,6 +3169,13 @@ export class Game {
     const playing = this.state === "playing" || this.state === "paused";
     const hover = this.power.hover > 0 && playing;
     if (this.state === "menu") mode = "showcase";
+    if (this.state === "rewind") mode = "run";
+    const rwMenu = this.state === "rewind" && this.rewindNext?.kind === "menu" && this.rewindT / REWIND_T > 0.55;
+    this.stageK += ((menu || rwMenu ? 1 : 0) - this.stageK) * (1 - Math.exp(-5 * dt));
+    if (playing && !p.grounded) this.airT += dt;
+    else this.airT = 0;
+    if (this.airT > 0) this.flipT = Math.min(1, this.flipT + dt / 0.62);
+    else this.flipT = 0;
     if (this.state === "dying") {
       mode = "fall";
       prog = Math.min(1, this.dyingT / 0.35);
@@ -2630,7 +3191,7 @@ export class Game {
       else if (!p.grounded) mode = "jump";
       else mode = "run";
     }
-    const pose: Pose = { mode, t: this.time, phase: p.phase, prog, tilt: p.tilt, vy: p.vy, speed: playing ? this.speed : 0 };
+    const pose: Pose = { mode, t: this.time, phase: p.phase, prog, tilt: p.tilt, vy: p.vy, speed: playing || this.state === "rewind" ? this.speed : 0, air: this.airT, flip: this.flipT };
     poseRunner(r, pose);
     r.jet.visible = this.power.jet > 0 && this.state !== "dying";
     r.board.visible = hover && this.state !== "dying";
@@ -2641,21 +3202,28 @@ export class Game {
       r.chute.scale.set(s, 1, s);
     }
     if (r.board.visible) {
-      r.board.rotation.z = -p.tilt * 0.25;
-      r.board.rotation.x = clamp(-p.vy * 0.015, -0.3, 0.3);
+      // stylish hoverboard: banks + yaws into turns, pitches with the jump, kick-flips / shove-its in the air
+      const e = this.flipT * this.flipT * (3 - 2 * this.flipT);
+      const sway = Math.sin(this.time * 2.3);
+      const yaw = -p.tilt * 0.55 + sway * 0.04 + (this.flipKind === 1 ? e * TAU : 0);
+      const bank = -p.tilt * 0.75 + (this.flipKind === 0 ? e * TAU : 0);
+      const pitch = clamp(-p.vy * 0.022, -0.4, 0.4) + (p.grounded ? Math.sin(this.time * 5.2) * 0.02 : 0);
+      r.board.rotation.set(pitch, yaw, bank);
+      r.board.position.y = p.grounded ? Math.sin(this.time * 5.2) * 0.015 : 0.02;
       r.board.children.forEach((c) => {
         if (c.name === "glow") (c as THREE.Sprite).material.opacity = 0.6 + Math.sin(this.time * 30) * 0.2;
       });
     }
+    r.board.scale.setScalar(1);
 
     // yaw
     const showYaw = Math.PI + 0.45 + Math.sin(this.time * 0.5) * 0.12 + this.menuDrag;
-    const targetYaw = menu ? showYaw : -p.tilt * 0.38;
+    const targetYaw = menu || rwMenu ? showYaw : -p.tilt * 0.38;
     if (menu) {
       p.yaw = targetYaw;
-    } else p.yaw += (targetYaw - p.yaw) * (1 - Math.exp(-14 * dt));
-    const lift = hover ? 0.22 : 0;
-    const base = menu ? 0.4 : 0;
+    } else p.yaw += (targetYaw - p.yaw) * (1 - Math.exp(-(rwMenu ? 6 : 14) * dt));
+    const lift = hover ? 0.22 + Math.sin(this.time * 5.2) * 0.02 : 0;
+    const base = 0.4 * this.stageK;
     r.root.position.set(p.x, p.y + lift + base, 0);
     r.root.rotation.y = p.yaw;
     if (this.state === "dying") r.pivot.position.y = 0.7 - Math.min(1, this.dyingT / 0.3) * 0.5;
@@ -2673,8 +3241,9 @@ export class Game {
       const s = 1 + Math.sin(this.time * 5) * 0.03;
       this.shieldMesh.scale.set(s, s, s);
     }
-    this.stage.visible = menu;
-    if (menu) this.stage.rotation.y += dt * 0.4;
+    this.stage.visible = this.stageK > 0.02;
+    this.stage.scale.setScalar(Math.max(0.01, this.stageK));
+    if (this.stage.visible) this.stage.rotation.y += dt * 0.4;
 
     // guard
     if (menu) this.guard.root.visible = false;
@@ -2689,7 +3258,9 @@ export class Game {
   private updateCamera(dt: number) {
     const aspect = this.w / this.h;
     const p = this.player;
-    const menu = this.state === "menu" || this.state === "over";
+    const rwU = clamp(this.rewindT / REWIND_T, 0, 1);
+    const rwMenu = this.state === "rewind" && this.rewindNext?.kind === "menu" && rwU > 0.55;
+    const menu = this.state === "menu" || this.state === "over" || rwMenu;
     const portraitK = clamp((1.25 - aspect) / 0.8, 0, 1);
     const vfov = 56 + portraitK * 16;
     const half = 5.7;
@@ -2701,14 +3272,21 @@ export class Game {
     const airK = this.skyMode > 0 ? 1 : 0;
     this.camY += (p.y - this.camY) * (1 - Math.exp(-(airK ? 3 : 5) * dt));
 
-    const tp = new THREE.Vector3();
-    const tl = new THREE.Vector3();
+    const tp = this._tp;
+    const tl = this._tl;
     let k = 3.2;
     if (menu) {
       const dd = this.state === "over" ? 5.8 : 4.7 + portraitK * 2.2;
       tp.set(Math.sin(0.12) * dd, 1.45, Math.cos(0.12) * dd);
       tl.set(0, 1.08, 0);
-      k = 4.5;
+      if (this.state === "menu") {
+        // slow cinematic drift around the runner
+        tp.x += Math.sin(this.time * 0.33) * 0.6;
+        tp.y += Math.sin(this.time * 0.23 + 1) * 0.1 + 0.05;
+        tp.z += Math.sin(this.time * 0.19) * 0.25;
+        tl.x += Math.sin(this.time * 0.17) * 0.18;
+      }
+      k = this.state === "rewind" ? 3 : 4.5;
       // shift the framing so the runner sits beside / above the UI
       const f = 1 - Math.exp(-4 * dt);
       this.showcaseNow.x += (this.showcase.x - this.showcaseNow.x) * f;
@@ -2732,13 +3310,19 @@ export class Game {
     const f = 1 - Math.exp(-k * dt);
     this.camPos.lerp(tp, f);
     this.camLook.lerp(tl, f);
+    if (!Number.isFinite(this.camPos.x + this.camPos.y + this.camPos.z + this.camLook.x + this.camLook.y)) {
+      this.camPos.set(3, 1.4, 3.4);
+      this.camLook.set(0, 1, 0);
+    }
 
     const sh = this.shake;
-    const ox = (Math.random() - 0.5) * sh * 0.22;
-    const oy = (Math.random() - 0.5) * sh * 0.18;
+    const ox = (Math.sin(this.time * 61) * 0.6 + Math.sin(this.time * 37 + 1) * 0.4) * sh * 0.11;
+    const oy = (Math.sin(this.time * 47 + 2) * 0.6 + Math.sin(this.time * 29) * 0.4) * sh * 0.09;
     this.shake = Math.max(0, this.shake - dt * 3.2);
 
-    let targetFov = menu ? 38 + portraitK * 12 : vfov + clamp(this.speed / MAX_SPEED, 0, 1) * 6 + (this.power.jet > 0 ? 5 : 0) + (this.skyMode === 1 ? 14 : 0) + (this.power.rift > 0 ? 4 : 0);
+    let targetFov = menu ? 38 + portraitK * 12 + (this.state === "menu" ? Math.sin(this.time * 0.4) * 1.2 : 0) : vfov + clamp(this.speed / MAX_SPEED, 0, 1) * 6 + (this.power.jet > 0 ? 5 : 0) + (this.skyMode === 1 ? 14 : 0) + (this.power.rift > 0 ? 4 : 0);
+    if (this.state === "rewind" && !menu) targetFov += 10 * Math.sin(Math.PI * rwU);
+    if (this.power.hover > 0 && this.state === "playing") targetFov += 3;
     if (fpsActive) {
       // ---- first person: eyes of the runner
       const wantEye = p.rolling > 0 ? 0.95 : 1.58;
@@ -2760,6 +3344,7 @@ export class Game {
     } else {
       this.camera.position.set(this.camPos.x + ox, this.camPos.y + oy, this.camPos.z);
       this.camera.lookAt(this.camLook);
+      if (this.power.hover > 0 && this.state === "playing") this.camera.rotateZ(-p.tilt * 0.05);
     }
     this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-4 * dt));
     if (Math.abs(this.camera.fov - this.camFov) > 0.01) {
@@ -2782,41 +3367,83 @@ export class Game {
   // ===================================================================== loop
   private loop = (now: number) => {
     this.raf = requestAnimationFrame(this.loop);
+    if (this.ctxLost) return;
     const raw = (now - this.lastT) / 1000;
     this.lastT = now;
-    const dt = Math.min(raw, 1 / 20);
-    if (dt <= 0) return;
+    if (!(raw > 0)) return;
+    let dt = Math.min(raw, 1 / 20);
+    // light smoothing of frame-time jitter keeps motion buttery
+    if (Math.abs(dt - this.dtSm) < 0.012) this.dtSm += (dt - this.dtSm) * 0.5;
+    else this.dtSm = dt;
+    dt = this.dtSm;
     this.time += dt;
 
-    switch (this.state) {
-      case "playing":
-        this.updatePlaying(dt);
-        break;
-      case "dying":
-        this.updateDying(dt);
-        break;
-      case "menu":
-      case "over":
-        this.sparks.update(dt, 0);
-        this.dust.update(dt, 0);
-        this.weather.update(dt, 0);
-        this.spawnWeather(dt);
-        if (this.todMode === "auto") this.todCycle += dt * 0.012;
-        break;
-      case "paused":
-        break;
-    }
-    this.updateTOD(dt);
-    if (this.state !== "paused") {
-      this.updateCharacters(dt);
-      this.updateCamera(dt);
+    try {
+      this.tutTick(dt);
+      switch (this.state) {
+        case "playing": {
+          // fixed-size sub-steps: collisions behave identically at any frame rate
+          let rem = dt * this.timeScale;
+          let n = 0;
+          while (rem > 1e-5 && n++ < 4) {
+            const st = Math.min(rem, 1 / 60 + 1e-4);
+            this.updatePlaying(st);
+            rem -= st;
+            if (this.state !== "playing") break;
+          }
+          break;
+        }
+        case "dying":
+          this.updateDying(dt);
+          break;
+        case "rewind":
+          this.updateRewind(dt);
+          break;
+        case "menu": {
+          const mdz = 3.6 * dt;
+          this.scroll(mdz, dt);
+          this.menuSpawn(dt);
+          this.updateCoins(dt, mdz, 0.2, true);
+          this.updateObstacleLogic(dt);
+          if (this.todMode === "auto") this.todCycle += dt * 0.02;
+          break;
+        }
+        case "over":
+          this.sparks.update(dt, 0);
+          this.dust.update(dt, 0);
+          this.weather.update(dt, 0);
+          this.spawnWeather(dt);
+          if (this.todMode === "auto") this.todCycle += dt * 0.012;
+          break;
+        case "paused":
+          break;
+      }
+      this.updateTOD(dt);
+      if (this.state !== "paused") {
+        this.updateCharacters(dt);
+        this.updateCamera(dt);
+      }
+    } catch (e) {
+      if (!this.errored) console.error("update error", e);
+      this.errored = true;
     }
 
     const q = QUALITY[this.quality];
-    if (q.bloom && this.composer) this.composer.render(dt);
-    else this.renderer.render(this.scene, this.camera);
+    try {
+      if (q.bloom && this.composer) this.composer.render(dt);
+      else this.renderer.render(this.scene, this.camera);
+    } catch (e) {
+      console.error("render error", e);
+      // permanent graceful fallback: never leave the player on a black frame
+      this.composer = null;
+      try {
+        this.renderer.render(this.scene, this.camera);
+      } catch {
+        /* ignore */
+      }
+    }
 
-    // adaptive resolution
+    // adaptive resolution (never goes below native pixels, so the image stays razor sharp)
     this.perfWarm += raw;
     if (this.perfWarm > 2.5 && this.state !== "paused") {
       this.perfAcc += raw;
@@ -2825,14 +3452,14 @@ export class Game {
         const fps = this.perfFrames / this.perfAcc;
         this.perfAcc = 0;
         this.perfFrames = 0;
-        if (fps < 42 && this.dprScale > 0.55) {
-          this.dprScale = Math.max(0.55, this.dprScale - 0.12);
+        if (fps < 40 && this.dprScale > 0.5) {
+          this.dprScale = Math.max(0.5, this.dprScale - 0.15);
           this.perfGood = 0;
           this.applyPixelRatio();
-        } else if (fps > 57) {
+        } else if (fps > 56) {
           this.perfGood++;
           if (this.perfGood >= 5 && this.dprScale < 1) {
-            this.dprScale = Math.min(1, this.dprScale + 0.08);
+            this.dprScale = Math.min(1, this.dprScale + 0.1);
             this.perfGood = 0;
             this.applyPixelRatio();
           }
@@ -2854,7 +3481,7 @@ export class Game {
         this.enterRift();
         break;
       case "state":
-        return { state: this.state, y: this.player.y, zone: this.zoneId, forced: this.forced, obstacles: this.obstacles.length, speed: this.speed, sky: this.skyMode, inTunnel: this.inTunnel, view: this.view, power: { ...this.power }, flow: this.flowLvl, dist: this.distance };
+        return { state: this.state, y: this.player.y, zone: this.zoneId, forced: this.forced, obstacles: this.obstacles.length, speed: this.speed, sky: this.skyMode, inTunnel: this.inTunnel, view: this.view, power: { ...this.power }, flow: this.flowLvl, dist: this.distance, tut: this.tut ? { step: this.tut.step, phase: this.tut.phase, wait: this.tut.wait, need: this.tut.need } : null, passed: this.passedCount, charges: this.skyCharges, lane: this.player.lane, py: this.player.y, grounded: this.player.grounded };
       case "inv":
         this.god = true;
         break;
@@ -2888,6 +3515,12 @@ export class Game {
           barrels: () => this.rowBarrels(z0, 0.5),
           gate: () => this.rowGate(z0),
           sweeper: () => this.rowSweeper(z0),
+          vehicles: () => this.rowVehicles(z0, 0.5),
+          crates: () => this.rowCrates(z0, 0.5),
+          jersey: () => this.rowJersey(z0, 0.5),
+          beam: () => this.rowBeam(z0, 0.5),
+          handcar: () => this.rowHandcar(z0, 0.5),
+          yard: () => this.rowYard(z0),
         };
         fn[arg as string]?.();
         break;
@@ -2897,7 +3530,9 @@ export class Game {
         for (let i = 0; i < n; i++) {
           const dt = 1 / 30;
           this.time += dt;
-          if (this.state === "playing") this.updatePlaying(dt);
+          if (this.state === "playing") {
+            if (!(this.tut && this.tut.wait)) this.updatePlaying(dt);
+          }
           else if (this.state === "dying") this.updateDying(dt);
           this.updateTOD(dt);
           this.updateCharacters(dt);
@@ -2908,6 +3543,13 @@ export class Game {
       case "lane":
         this.moveLane(arg as number);
         break;
+      case "fly":
+        this.tryFly();
+        break;
+      case "key": {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: arg as string }));
+        break;
+      }
       case "pose":
         return this.runner.root.visible;
       case "kinds": {
@@ -2923,6 +3565,7 @@ export class Game {
     cancelAnimationFrame(this.raf);
     this.cleanup.forEach((f) => f());
     audio.stopMusic();
+    this.clearDecorPool();
     this.composer?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -72,18 +72,14 @@ body,
   box-shadow: 0 2px 0 #8f3f00, 0 6px 12px rgba(0, 0, 0, 0.4), inset 0 2px 0 rgba(255, 255, 255, 0.55);
 }
 .btn-glass {
-  background: rgba(16, 20, 44, 0.55);
+  background: rgba(16, 20, 44, 0.72);
   border: 1.5px solid rgba(255, 255, 255, 0.28);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 .panel {
-  background: linear-gradient(180deg, rgba(28, 34, 72, 0.88), rgba(12, 14, 36, 0.92));
+  background: linear-gradient(180deg, rgba(28, 34, 72, 0.94), rgba(12, 14, 36, 0.96));
   border: 1.5px solid rgba(255, 255, 255, 0.22);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
 }
 
 .coin-icon {
@@ -236,7 +232,6 @@ body,
 }
 .rift-vignette {
   background: radial-gradient(ellipse at center, rgba(120, 40, 255, 0) 50%, rgba(150, 60, 255, 0.32) 100%);
-  mix-blend-mode: screen;
 }
 .tunnel-vignette {
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 40%, rgba(0, 0, 0, 0.45) 100%);
@@ -246,4 +241,51 @@ body,
 }
 .bg-white\/8 {
   background: rgba(255, 255, 255, 0.08);
+}
+
+/* ---- interactive tutorial + rewind cinematic ---- */
+@keyframes swipe-down {
+  0%, 100% { transform: translateY(-18px); opacity: 0.2; }
+  50% { transform: translateY(18px); opacity: 1; }
+}
+@keyframes tap-pulse {
+  0%, 100% { transform: scale(1); }
+  20% { transform: scale(0.8); }
+  40% { transform: scale(1); }
+  60% { transform: scale(0.8); }
+  80% { transform: scale(1); }
+}
+@keyframes ring-ping {
+  0% { transform: scale(0.9); opacity: 0.9; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
+.ring-ping::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 3px solid #ffd23b;
+  animation: ring-ping 1.1s ease-out infinite;
+}
+@keyframes rewind-sweep {
+  0% { opacity: 0; }
+  15% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes rewind-streak {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+.rewind-fx {
+  background: radial-gradient(ellipse at center, rgba(90, 220, 255, 0) 35%, rgba(60, 170, 255, 0.38) 100%);
+  animation: rewind-sweep 1.5s ease both;
+}
+.rewind-lines {
+  background: repeating-linear-gradient(0deg, rgba(160, 235, 255, 0.07) 0px, rgba(160, 235, 255, 0.07) 2px, transparent 2px, transparent 7px);
+  width: 200%;
+  animation: rewind-streak 0.35s linear infinite;
+}
+.tut-dim {
+  background: radial-gradient(ellipse at 50% 70%, rgba(0, 0, 0, 0) 30%, rgba(5, 8, 24, 0.45) 100%);
 }

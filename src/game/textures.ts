@@ -19,11 +19,16 @@ export function mk(w: number, h: number): [HTMLCanvasElement, Ctx] {
   return [c, c.getContext("2d")!];
 }
 
+let ANISO = 8;
+export const setMaxAniso = (n: number) => {
+  ANISO = Math.max(4, Math.min(16, n));
+};
+
 export function toTex(c: HTMLCanvasElement, opts: { srgb?: boolean; repeat?: boolean; aniso?: number } = {}) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = opts.srgb === false ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   if (opts.repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = opts.aniso ?? 8;
+  t.anisotropy = Math.max(opts.aniso ?? 8, ANISO);
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   return t;

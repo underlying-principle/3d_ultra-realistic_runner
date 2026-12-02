@@ -98,7 +98,7 @@ export function CardView({ id, copies, equipped = false, onClick, small = false,
 
 export function RewardModal({ rewards, title, onClose }: { rewards: Reward[]; title: string; onClose: () => void }) {
   return (
-    <div className="fade-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="fade-in absolute inset-0 z-40 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
       <div className="panel pop-in flex w-[min(92vw,460px)] flex-col items-center gap-3 rounded-[2rem] p-5" onClick={(e) => e.stopPropagation()}>
         <div className="title-font logo-grad text-4xl">{title}</div>
         <div className="flex flex-wrap items-center justify-center gap-3">

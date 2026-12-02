@@ -334,6 +334,10 @@ export interface Pose {
   tilt: number; // lane change tilt -1..1
   vy: number;
   speed?: number;
+  /** hoverboard trick progress 0..1 (flip while airborne) */
+  flip?: number;
+  /** seconds airborne */
+  air?: number;
 }
 
 export function poseRunner(r: Runner, p: Pose) {
@@ -347,6 +351,9 @@ export function poseRunner(r: Runner, p: Pose) {
   r.armR.rotation.set(0, 0, 0);
   r.legL.rotation.set(0, 0, 0);
   r.legR.rotation.set(0, 0, 0);
+  r.foreL.rotation.set(0, 0, 0);
+  r.foreR.rotation.set(0, 0, 0);
+  r.torso.scale.y = 1;
 
   const set = (a: number, aR: number, fL: number, fR: number, lL: number, lR: number, kL: number, kR: number) => {
     r.armL.rotation.x = a;
@@ -436,15 +443,21 @@ export function poseRunner(r: Runner, p: Pose) {
       break;
     }
     case "surf": {
-      const sw = Math.sin(p.t * 3.1) * 0.05;
-      set(-0.5 + sw, -0.3 - sw, 0.5, 0.5, -0.55, -0.15, -0.8, -0.55);
-      r.armL.rotation.z = 0.95;
-      r.armR.rotation.z = -0.95;
-      r.rig.rotation.x = -0.25;
-      r.rig.rotation.z = -p.tilt * 0.35;
-      r.pivot.rotation.z = p.tilt * 0.12;
+      // stylish carving stance: knees bent, torso twisting into the turn, arms balancing, tuck in the air
+      const sway = Math.sin(p.t * 2.3);
+      const sw2 = Math.sin(p.t * 3.4 + 1.2);
+      const air = (p.air ?? 0) > 0 ? 1 : 0;
+      const tuck = air ? 0.35 : 0;
+      set(-0.45 + sway * 0.12 - air * 0.5, -0.25 - sway * 0.12 + air * 0.4, 0.65, 0.55, -0.7 - tuck + sw2 * 0.04, -0.22 - tuck * 0.6, -1.0 - tuck, -0.62 - tuck * 0.7);
+      r.armL.rotation.z = 1.0 + Math.max(0, p.tilt) * 0.55 + air * 0.35;
+      r.armR.rotation.z = -1.0 + Math.min(0, p.tilt) * 0.55 - air * 0.35;
+      r.rig.rotation.x = -0.3 - air * 0.08;
+      r.rig.rotation.z = -p.tilt * 0.5 + sway * 0.03;
+      r.pivot.rotation.z = p.tilt * 0.2;
+      r.torso.rotation.y = p.tilt * 0.55 + sway * 0.07;
+      r.head.rotation.y = -p.tilt * 0.35;
       r.head.rotation.x = 0.2;
-      r.rig.position.y = -0.7 - 0.12;
+      r.rig.position.y = -0.7 - 0.12 - Math.abs(sway) * 0.02 - air * 0.05;
       break;
     }
     case "dive": {
@@ -469,13 +482,18 @@ export function poseRunner(r: Runner, p: Pose) {
       break;
     }
     case "showcase": {
+      // friendly wave: right arm raised out to the side, forearm up, hand rocking side to side
       const b = Math.sin(p.t * 2.2);
-      const wave = Math.sin(p.t * 7);
-      set(0.12 + b * 0.04, -2.55 + wave * 0.12, 0.35, 0.35 + Math.max(0, wave) * 0.25, 0.04, -0.04, -0.06, -0.12);
+      const wave = Math.sin(p.t * 6.2);
+      set(0.12 + b * 0.04, 0.3, 0.35, 0.2, 0.04, -0.04, -0.06, -0.12);
       r.armL.rotation.z = 0.12;
-      r.armR.rotation.z = -0.35;
+      r.armR.rotation.z = -1.6 + Math.sin(p.t * 1.3) * 0.04;
+      r.foreR.rotation.z = -1.25 + wave * 0.4;
+      r.foreR.rotation.y = 0.35;
       r.torso.scale.y = 1 + b * 0.012;
+      r.torso.rotation.z = 0.05;
       r.head.rotation.y = Math.sin(p.t * 0.8) * 0.15;
+      r.head.rotation.z = -0.07;
       r.rig.position.y = -0.7 + b * 0.006;
       break;
     }

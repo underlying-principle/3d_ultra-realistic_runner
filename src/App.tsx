@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Game, type GameState, type HudData, type Quality, type RunResult, type TodMode, type ViewMode } from "./game/Game";
+import { Game, type GameState, type HudData, type Quality, type RunResult, type TodMode, type TutorialInfo, type ViewMode } from "./game/Game";
 import { audio } from "./game/audio";
 import { preloadAvatars } from "./game/avatars";
 import {
@@ -46,6 +46,7 @@ const EMPTY_HUD: HudData = {
   todN: 0,
   alt: 0,
   inTunnel: false,
+  sky: 3,
 };
 
 const QUALITIES: Quality[] = ["low", "medium", "high"];
@@ -74,7 +75,7 @@ export default function App() {
   const saveRef = useRef(save);
   const [result, setResult] = useState<FullResult | null>(null);
   const [adBusy, setAdBusy] = useState(false);
-  const [showTutorial, setShowTutorial] = useState(false);
+  const [tutorial, setTutorial] = useState<TutorialInfo | null>(null);
   const [noAd, setNoAd] = useState(false);
   const [webglError, setWebglError] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -163,6 +164,8 @@ export default function App() {
             onQuit: (r) => {
               bankRun(r);
             },
+            onTutorial: (t) => setTutorial(t),
+            onTutorialDone: () => updateSave({ tutorialDone: true }),
           },
           { quality: local.quality, skin: local.skin, best: local.best, muted: local.muted, view: local.view, tod: local.tod, boardSkin: local.boardSkin, mods: modsFor(local) }
         );
@@ -256,24 +259,18 @@ export default function App() {
     reviveCount.current = 0;
     bank.current = { coins: 0, stats: {}, distance: 0, counted: false };
     const s = saveRef.current;
-    const head = s.useHead && s.headstarts > 0;
+    const tutorialRun = !s.tutorialDone;
+    const head = !tutorialRun && s.useHead && s.headstarts > 0;
     if (head) updateSave({ headstarts: s.headstarts - 1 });
     g.setBest(s.best);
     g.setMods(modsFor(saveRef.current));
-    g.start({ head });
-    if (!s.tutorialDone) {
-      setShowTutorial(true);
-      window.setTimeout(() => {
-        setShowTutorial(false);
-        updateSave({ tutorialDone: true });
-      }, 7000);
-    }
+    g.start({ head, tutorial: tutorialRun });
   }, [adBusy, updateSave]);
 
   const toMenu = useCallback(() => {
     audio.click();
     audio.stopMusic();
-    gameRef.current?.enterMenu();
+    gameRef.current?.goMenu();
     setResult(null);
   }, []);
 
@@ -404,6 +401,15 @@ export default function App() {
       {/* ------------------------------------------------ screen flash (zone / dimension warps) */}
       {flash && <div key={flash.key} className="warp-flash pointer-events-none absolute inset-0 z-30" style={{ background: flash.color }} />}
 
+      {/* ------------------------------------------------ rewind cinematic */}
+      {ready && state === "rewind" && (
+        <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+          <div className="rewind-fx absolute inset-0" />
+          <div className="rewind-lines absolute inset-y-0 left-0" />
+          <div className="title-font stroke-text absolute left-1/2 top-[14%] -translate-x-1/2 text-3xl tracking-[0.4em] text-cyan-100 fade-in">⏪ REWIND</div>
+        </div>
+      )}
+
       {/* ------------------------------------------------ menu */}
       {ready && state === "menu" && (
         <MenuScreen
@@ -431,7 +437,9 @@ export default function App() {
           view={save.view}
           boards={save.boards}
           toasts={toasts}
-          showTutorial={showTutorial}
+          tutorial={tutorial}
+          onFly={() => gameRef.current?.tryFly()}
+          onSkipTutorial={() => gameRef.current?.skipTutorial()}
           onPause={pause}
           onView={cycleView}
           onHover={() => gameRef.current?.tryHover()}
@@ -440,7 +448,7 @@ export default function App() {
 
       {/* ------------------------------------------------ pause */}
       {ready && state === "paused" && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-sm fade-in">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60 fade-in">
           <div className="panel pop-in flex w-[min(90vw,400px)] flex-col items-center gap-3 rounded-[2rem] p-5">
             <div className="title-font logo-grad text-5xl">PAUSED</div>
             <button onClick={resume} className="btn-play title-font w-full rounded-2xl py-3 text-3xl tracking-wider stroke-text">

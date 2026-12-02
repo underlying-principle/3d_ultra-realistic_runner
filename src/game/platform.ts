@@ -1,0 +1,198 @@
+// Playgama Bridge integration + persistent save data.
+// Everything is defensive: the game runs fine outside the Playgama portal.
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+declare global {
+  interface Window {
+    bridge?: any;
+  }
+}
+
+export interface SaveData {
+  coins: number;
+  best: number;
+  totalRuns: number;
+  skin: number;
+  owned: number[];
+  muted: boolean;
+  quality: "low" | "medium" | "high";
+  tutorialDone: boolean;
+  totalCoinsCollected: number;
+}
+
+const KEY = "rail_runner_save_v1";
+
+export const defaultSave = (): SaveData => ({
+  coins: 0,
+  best: 0,
+  totalRuns: 0,
+  skin: 0,
+  owned: [0],
+  muted: false,
+  quality: "medium",
+  tutorialDone: false,
+  totalCoinsCollected: 0,
+});
+
+let bridgeReady = false;
+let lastInterstitial = 0;
+
+function bridge(): any | null {
+  return bridgeReady ? window.bridge ?? null : null;
+}
+
+export async function initPlatform(): Promise<void> {
+  try {
+    const b = window.bridge;
+    if (!b || typeof b.initialize !== "function") return;
+    await Promise.race([
+      b.initialize(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000)),
+    ]);
+    bridgeReady = true;
+  } catch {
+    bridgeReady = false;
+  }
+}
+
+export function loadSave(): SaveData {
+  let data = defaultSave();
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) data = { ...data, ...JSON.parse(raw) };
+  } catch {
+    /* ignore */
+  }
+  return data;
+}
+
+export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
+  const b = bridge();
+  if (!b?.storage) return local;
+  try {
+    const remote = await Promise.race([
+      b.storage.get(KEY),
+      new Promise((res) => setTimeout(() => res(null), 2500)),
+    ]);
+    if (typeof remote === "string" && remote.length > 2) {
+      const parsed = JSON.parse(remote) as SaveData;
+      // keep whichever progress is further along
+      if ((parsed.totalCoinsCollected ?? 0) > (local.totalCoinsCollected ?? 0) || parsed.best > local.best) {
+        return { ...defaultSave(), ...parsed };
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return local;
+}
+
+export function persistSave(data: SaveData) {
+  const raw = JSON.stringify(data);
+  try {
+    localStorage.setItem(KEY, raw);
+  } catch {
+    /* ignore */
+  }
+  try {
+    bridge()?.storage?.set(KEY, raw);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function gameReady() {
+  try {
+    bridge()?.platform?.sendMessage("game_ready");
+  } catch {
+    /* ignore */
+  }
+}
+
+export function gameplayStarted() {
+  try {
+    bridge()?.platform?.sendMessage("gameplay_started");
+  } catch {
+    /* ignore */
+  }
+}
+
+export function gameplayStopped() {
+  try {
+    bridge()?.platform?.sendMessage("gameplay_stopped");
+  } catch {
+    /* ignore */
+  }
+}
+
+export function rewardedSupported(): boolean {
+  try {
+    return !!bridge()?.advertisement?.isRewardedSupported;
+  } catch {
+    return false;
+  }
+}
+
+export async function showInterstitial(onOpen?: () => void, onClose?: () => void): Promise<void> {
+  const b = bridge();
+  if (!b?.advertisement || !b.advertisement.isInterstitialSupported) return;
+  if (Date.now() - lastInterstitial < 60_000) return;
+  lastInterstitial = Date.now();
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try {
+        b.advertisement.off?.(b.EVENT_NAME.INTERSTITIAL_STATE_CHANGED, handler);
+      } catch {
+        /* ignore */
+      }
+      onClose?.();
+      resolve();
+    };
+    const handler = (state: string) => {
+      if (state === "opened") onOpen?.();
+      if (state === "closed" || state === "failed") finish();
+    };
+    try {
+      b.advertisement.on(b.EVENT_NAME.INTERSTITIAL_STATE_CHANGED, handler);
+      b.advertisement.showInterstitial();
+    } catch {
+      finish();
+    }
+    setTimeout(finish, 45_000);
+  });
+}
+
+export async function showRewarded(onOpen?: () => void, onClose?: () => void): Promise<boolean> {
+  const b = bridge();
+  if (!b?.advertisement || !b.advertisement.isRewardedSupported) return false;
+  return new Promise<boolean>((resolve) => {
+    let rewarded = false;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try {
+        b.advertisement.off?.(b.EVENT_NAME.REWARDED_STATE_CHANGED, handler);
+      } catch {
+        /* ignore */
+      }
+      onClose?.();
+      resolve(rewarded);
+    };
+    const handler = (state: string) => {
+      if (state === "opened") onOpen?.();
+      if (state === "rewarded") rewarded = true;
+      if (state === "closed" || state === "failed") finish();
+    };
+    try {
+      b.advertisement.on(b.EVENT_NAME.REWARDED_STATE_CHANGED, handler);
+      b.advertisement.showRewarded("revive");
+    } catch {
+      finish();
+    }
+    setTimeout(finish, 120_000);
+  });
+}

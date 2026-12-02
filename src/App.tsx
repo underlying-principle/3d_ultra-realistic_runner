@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Game, type GameState, type HudData, type Quality, type RunResult, type TodMode, type ViewMode } from "./game/Game";
 import { audio } from "./game/audio";
+import { preloadAvatars } from "./game/avatars";
 import {
   defaultSave,
   gameReady,
@@ -129,6 +130,8 @@ export default function App() {
     const boot = window.setTimeout(async () => {
       const local = loadSave();
       try {
+        await preloadAvatars();
+        if (disposed) return;
         game = new Game(
           mountRef.current!,
           {

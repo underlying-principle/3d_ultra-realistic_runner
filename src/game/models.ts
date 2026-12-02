@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import * as TX from "./textures";
 import { addAccessories, type SkinDef } from "./characters";
 import { makeHoverboard, makeParachute } from "./props";
+import { avatarsReady, buildAvatarRunner, driveAvatar, type AvatarRig } from "./avatars";
 
 export const LANE_W = 2.6;
 export const CHUNK_LEN = 40;
@@ -36,6 +37,7 @@ export interface Runner {
   flutter: THREE.Object3D[];
   board: THREE.Group;
   chute: THREE.Group;
+  avatar?: AvatarRig;
 }
 
 let clothTex: THREE.Texture | null = null;
@@ -48,6 +50,17 @@ function capsule(r: number, len: number, mat: THREE.Material, hang = true) {
 }
 
 export function buildRunner(def: SkinDef): Runner {
+  if (avatarsReady()) {
+    try {
+      return buildAvatarRunner(def, def.model ?? "male");
+    } catch (e) {
+      console.warn("avatar build failed, using procedural runner", e);
+    }
+  }
+  return buildProceduralRunner(def);
+}
+
+function buildProceduralRunner(def: SkinDef): Runner {
   if (!clothTex) clothTex = TX.makeCloth();
   const cloth = (c: number, rough = 0.82) =>
     new THREE.MeshStandardMaterial({ color: c, roughness: rough, metalness: 0.02, bumpMap: clothTex!, bumpScale: 0.6 });
@@ -478,6 +491,8 @@ export function poseRunner(r: Runner, p: Pose) {
       break;
     }
   }
+
+  if (r.avatar) driveAvatar(r);
 
   // cloth / plume flutter
   if (r.flutter.length) {

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { Mods } from "./mods";
+import type { AvatarKind } from "./avatars";
 
 export type Hat = "cap" | "beanie" | "astro" | "mohawk" | "headband" | "crown" | "catears" | "knight" | "pharaoh" | "robot" | "goggles" | "ninja" | "hood";
 export type Extra = "cape" | "scarf" | "tail" | "spikes" | "shoulders" | "pauldrons" | "collar" | "antenna" | "dinoback" | "visor";
@@ -18,6 +19,7 @@ export interface SkinDef {
   pack: number;
   hat?: Hat;
   extras?: Extra[];
+  model?: AvatarKind;
   ghost?: boolean;
   metal?: boolean;
   perk: string;
@@ -25,23 +27,24 @@ export interface SkinDef {
 }
 
 export const SKINS: SkinDef[] = [
-  { name: "KAI", title: "Street Runner", price: 0, hoodie: 0xff5a36, pants: 0x26324a, skin: 0xc98f62, cap: 0x1b1f2a, shoes: 0xf4f4f4, accent: 0x35e0ff, pack: 0x35e0ff, perk: "Balanced runner · +5% score", mods: { score: 1.05 } },
-  { name: "MIRA", title: "Coin Diva", price: 250, hoodie: 0x7a3cff, pants: 0x1d1d26, skin: 0x8d5a3c, cap: 0xff6fb1, shoes: 0xffd23b, accent: 0xff6fb1, pack: 0xff6fb1, perk: "Coins are worth +15%", mods: { coin: 1.15 } },
-  { name: "ZED", title: "Magnet Mind", price: 600, hoodie: 0x22b866, pants: 0x3b3f48, skin: 0xf0c8a0, cap: 0xffd23b, shoes: 0xff3b4a, accent: 0xffd23b, pack: 0x2b2f38, hat: "goggles", perk: "Magnets last 40% longer", mods: { magnet: 1.4 } },
-  { name: "NOVA", title: "Spring Legs", price: 1200, hoodie: 0xf4c430, pants: 0x101014, skin: 0x5a3a28, cap: 0xf4f4f4, shoes: 0x35e0ff, accent: 0x111111, pack: 0x1a1a22, perk: "Higher jumps · sneakers last 30% longer", mods: { jump: 1.08, boots: 1.3 } },
-  { name: "JUNO", title: "Astronaut", price: 1500, hoodie: 0xf2f4f8, pants: 0xdfe3ea, skin: 0xe0b48c, cap: 0xf2f4f8, shoes: 0xff7a1c, accent: 0xff7a1c, pack: 0xd7dce6, hat: "astro", extras: ["antenna"], perk: "Jetpack +30% · Sky Dive coins x1.5", mods: { jet: 1.3, sky: 1.5 } },
-  { name: "SHADE", title: "Rooftop Ninja", price: 1800, hoodie: 0x14161c, pants: 0x0c0d12, skin: 0xd9a77c, cap: 0x14161c, shoes: 0x14161c, accent: 0xe0213a, pack: 0x1e2028, hat: "ninja", extras: ["scarf"], perk: "Flow meter builds 50% faster", mods: { flow: 1.5 } },
-  { name: "BOLT", title: "Combat Bot", price: 2200, hoodie: 0x9aa4b4, pants: 0x4b5260, skin: 0xb9c3d1, cap: 0x4b5260, shoes: 0x2a2f38, accent: 0x35ffa8, pack: 0x394050, hat: "robot", metal: true, perk: "Starts every run with a shield", mods: { shield: 1 } },
-  { name: "REX", title: "Dino Dash", price: 2600, hoodie: 0x3fae4f, pants: 0x2b7a38, skin: 0x7fd08a, cap: 0x3fae4f, shoes: 0xffd23b, accent: 0xffd23b, pack: 0x2b7a38, hat: "hood", extras: ["dinoback", "tail"], perk: "Train-roof score x1.5 · coins +10%", mods: { surfer: 1.5, coin: 1.1 } },
-  { name: "LUNA", title: "Night Cat", price: 3000, hoodie: 0x2b2f6e, pants: 0x1a1a3a, skin: 0xe8c3a2, cap: 0x2b2f6e, shoes: 0xff6fe0, accent: 0xff6fe0, pack: 0x35e0ff, hat: "catears", extras: ["tail"], perk: "+35% score at night · luckier pickups", mods: { night: 1.35, luck: 1.2 } },
-  { name: "SIR RAIL", title: "Iron Knight", price: 3600, hoodie: 0x8e98a8, pants: 0x5a6270, skin: 0xe0b48c, cap: 0x8e98a8, shoes: 0x3a3f4a, accent: 0xd4262e, pack: 0x5a6270, hat: "knight", extras: ["cape", "pauldrons"], metal: true, perk: "Hoverboards last 50% longer", mods: { hover: 1.5 } },
-  { name: "RIOT", title: "Punk Rocker", price: 4200, hoodie: 0x1a1a1f, pants: 0x4a1a1a, skin: 0xcf9a72, cap: 0x1a1a1f, shoes: 0xe8e8e8, accent: 0xb6ff2a, pack: 0x2b2b30, hat: "mohawk", extras: ["shoulders"], perk: "x2 multiplier lasts 50% longer", mods: { x2: 1.5, score: 1.1 } },
-  { name: "RA", title: "Pharaoh", price: 5000, hoodie: 0xf1e3b8, pants: 0xe9d6a0, skin: 0x9a643f, cap: 0xffc933, shoes: 0xc99a2e, accent: 0x1fb6d4, pack: 0xc99a2e, hat: "pharaoh", extras: ["collar", "cape"], perk: "Coins +25% · Drill lasts 40% longer", mods: { coin: 1.25, drill: 1.4 } },
-  { name: "SPECTRE", title: "Rift Ghost", price: 6500, hoodie: 0x5ad7ff, pants: 0x2f7fb0, skin: 0xa9ecff, cap: 0x5ad7ff, shoes: 0xbff3ff, accent: 0xffffff, pack: 0x7fe3ff, hat: "hood", ghost: true, perk: "1 free revive per run · Rift +50%", mods: { revive: 1, rift: 1.5 } },
+  { name: "KAI", model: "male", title: "Street Runner", price: 0, hoodie: 0xff5a36, pants: 0x26324a, skin: 0xc98f62, cap: 0x1b1f2a, shoes: 0xf4f4f4, accent: 0x35e0ff, pack: 0x35e0ff, perk: "Balanced runner · +5% score", mods: { score: 1.05 } },
+  { name: "MIRA", model: "female", title: "Coin Diva", price: 250, hoodie: 0x7a3cff, pants: 0x1d1d26, skin: 0x8d5a3c, cap: 0xff6fb1, shoes: 0xffd23b, accent: 0xff6fb1, pack: 0xff6fb1, perk: "Coins are worth +15%", mods: { coin: 1.15 } },
+  { name: "ZED", model: "male", title: "Magnet Mind", price: 600, hoodie: 0x22b866, pants: 0x3b3f48, skin: 0xf0c8a0, cap: 0xffd23b, shoes: 0xff3b4a, accent: 0xffd23b, pack: 0x2b2f38, hat: "goggles", perk: "Magnets last 40% longer", mods: { magnet: 1.4 } },
+  { name: "NOVA", model: "female", title: "Spring Legs", price: 1200, hoodie: 0xf4c430, pants: 0x101014, skin: 0x5a3a28, cap: 0xf4f4f4, shoes: 0x35e0ff, accent: 0x111111, pack: 0x1a1a22, perk: "Higher jumps · sneakers last 30% longer", mods: { jump: 1.08, boots: 1.3 } },
+  { name: "JUNO", model: "female", title: "Astronaut", price: 1500, hoodie: 0xf2f4f8, pants: 0xdfe3ea, skin: 0xe0b48c, cap: 0xf2f4f8, shoes: 0xff7a1c, accent: 0xff7a1c, pack: 0xd7dce6, hat: "astro", extras: ["antenna"], perk: "Jetpack +30% · Sky Dive coins x1.5", mods: { jet: 1.3, sky: 1.5 } },
+  { name: "SHADE", model: "soldier", title: "Rooftop Ninja", price: 1800, hoodie: 0x14161c, pants: 0x0c0d12, skin: 0xd9a77c, cap: 0x14161c, shoes: 0x14161c, accent: 0xe0213a, pack: 0x1e2028, hat: "ninja", extras: ["scarf"], perk: "Flow meter builds 50% faster", mods: { flow: 1.5 } },
+  { name: "BOLT", model: "soldier", title: "Combat Bot", price: 2200, hoodie: 0x9aa4b4, pants: 0x4b5260, skin: 0xb9c3d1, cap: 0x4b5260, shoes: 0x2a2f38, accent: 0x35ffa8, pack: 0x394050, hat: "robot", metal: true, perk: "Starts every run with a shield", mods: { shield: 1 } },
+  { name: "REX", model: "male", title: "Dino Dash", price: 2600, hoodie: 0x3fae4f, pants: 0x2b7a38, skin: 0x7fd08a, cap: 0x3fae4f, shoes: 0xffd23b, accent: 0xffd23b, pack: 0x2b7a38, hat: "hood", extras: ["dinoback", "tail"], perk: "Train-roof score x1.5 · coins +10%", mods: { surfer: 1.5, coin: 1.1 } },
+  { name: "LUNA", model: "female", title: "Night Cat", price: 3000, hoodie: 0x2b2f6e, pants: 0x1a1a3a, skin: 0xe8c3a2, cap: 0x2b2f6e, shoes: 0xff6fe0, accent: 0xff6fe0, pack: 0x35e0ff, hat: "catears", extras: ["tail"], perk: "+35% score at night · luckier pickups", mods: { night: 1.35, luck: 1.2 } },
+  { name: "SIR RAIL", model: "soldier", title: "Iron Knight", price: 3600, hoodie: 0x8e98a8, pants: 0x5a6270, skin: 0xe0b48c, cap: 0x8e98a8, shoes: 0x3a3f4a, accent: 0xd4262e, pack: 0x5a6270, hat: "knight", extras: ["cape", "pauldrons"], metal: true, perk: "Hoverboards last 50% longer", mods: { hover: 1.5 } },
+  { name: "RIOT", model: "male", title: "Punk Rocker", price: 4200, hoodie: 0x1a1a1f, pants: 0x4a1a1a, skin: 0xcf9a72, cap: 0x1a1a1f, shoes: 0xe8e8e8, accent: 0xb6ff2a, pack: 0x2b2b30, hat: "mohawk", extras: ["shoulders"], perk: "x2 multiplier lasts 50% longer", mods: { x2: 1.5, score: 1.1 } },
+  { name: "RA", model: "male", title: "Pharaoh", price: 5000, hoodie: 0xf1e3b8, pants: 0xe9d6a0, skin: 0x9a643f, cap: 0xffc933, shoes: 0xc99a2e, accent: 0x1fb6d4, pack: 0xc99a2e, hat: "pharaoh", extras: ["collar", "cape"], perk: "Coins +25% · Drill lasts 40% longer", mods: { coin: 1.25, drill: 1.4 } },
+  { name: "SPECTRE", model: "female", title: "Rift Ghost", price: 6500, hoodie: 0x5ad7ff, pants: 0x2f7fb0, skin: 0xa9ecff, cap: 0x5ad7ff, shoes: 0xbff3ff, accent: 0xffffff, pack: 0x7fe3ff, hat: "hood", ghost: true, perk: "1 free revive per run · Rift +50%", mods: { revive: 1, rift: 1.5 } },
 ];
 
 export const GUARD_SKIN: SkinDef = {
   name: "GUARD",
+  model: "soldier",
   title: "",
   price: 0,
   hoodie: 0x1c2b4d,

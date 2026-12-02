@@ -3,6 +3,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { makeBarrel, makeGate, makeSweeper } from "./extra";
 import { audio } from "./audio";
 import {
   Assets,
@@ -473,7 +474,7 @@ export class Game {
       this.sun.shadow.map = null;
       this.sun.shadow.mapSize.set(cfg.shadow, cfg.shadow);
     }
-    this.coinMesh.castShadow = q === "high";
+    this.coinMesh.castShadow = false; // coin shadows read as ghost coins sliding ahead of the real ones
     if (cfg.bloom) this.ensureComposer();
     this.dprScale = 1;
     this.perfWarm = 0;
@@ -1165,7 +1166,12 @@ export class Game {
       convoy: 1.0 + d,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: d > 0.04 ? 1.2 + d * 1.2 : 0,
+      oncoming: 1.9 + d * 1.6,
+      express: d > 0.02 ? 1.0 + d * 1.2 : 0,
+      crawler: 1.2,
+      barrels: d > 0.01 ? 1.1 : 0,
+      gate: d > 0.03 ? 0.8 : 0,
+      sweeper: d > 0.06 ? 0.8 : 0,
       block: 1.5,
       pit: d > 0.02 ? 1.1 : 0.4,
       laser: d > 0.05 ? 1.0 : 0,
@@ -1181,6 +1187,8 @@ export class Game {
       W.train *= 1.4;
       W.oncoming *= 1.6;
       W.trainwall *= 0.5;
+      W.sweeper = 0;
+      W.gate = 0;
     }
     if (mine) {
       W.tunnel = 0;
@@ -1192,6 +1200,9 @@ export class Game {
       W.oncoming = 0;
       W.block *= 1.4;
       W.drop = 0;
+      W.express = 0;
+      W.crawler = 0;
+      W.gate = 0;
     }
     if (rift) {
       W.tunnel = 0;
@@ -1204,6 +1215,8 @@ export class Game {
       W.laser *= 1.3;
       W.block *= 1.3;
       W.swing = 0;
+      W.express = 0;
+      W.crawler = 0;
     }
     let tot = 0;
     for (const k in W) tot += W[k];
@@ -1236,6 +1249,16 @@ export class Game {
         return this.rowSeq(z0);
       case "oncoming":
         return this.rowOncoming(z0, d);
+      case "express":
+        return this.rowMovers(z0, d, true);
+      case "crawler":
+        return this.rowMovers(z0, d, false);
+      case "barrels":
+        return this.rowBarrels(z0, d);
+      case "gate":
+        return this.rowGate(z0);
+      case "sweeper":
+        return this.rowSweeper(z0);
       case "block":
         return this.rowBlock(z0, d);
       case "pit":
@@ -1374,6 +1397,65 @@ export class Game {
     this.coinLine(free, z0 - 1, z0 - 18, 0.9, 2.2);
     this.safe = free;
     return 22;
+  }
+
+  /** fast "express" or slow "crawler" trains driving at the runner, each lane with its own speed */
+  private rowMovers(z0: number, d: number, fast: boolean) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const two = d > 0.08 && Math.random() < 0.5;
+    const blocked = two ? others : [others[rnd(2)]];
+    const sp = Math.max(this.speed, 20);
+    const pal = rnd(6);
+    const freight = Math.random() < 0.4;
+    for (const l of blocked) {
+      const extra = fast ? 30 + rnd(10) : 7 + rnd(4);
+      const cars = 1 + rnd(fast ? 2 : 3);
+      const zs = (z0 - rnd(12)) * ((sp + extra) / sp);
+      this.addTrain(l, zs, cars, pal, Math.random() < 0.5, extra, freight);
+    }
+    this.coinLine(free, z0 - 1, z0 - 20, 0.9, 2.2);
+    if (Math.random() < 0.3) this.maybePickup(free, z0 - 12, 0.4);
+    this.safe = free;
+    return 22;
+  }
+
+  /** rolling barrels: jump them */
+  private rowBarrels(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const lanes = d > 0.15 && Math.random() < 0.5 ? others : [others[rnd(2)]];
+    const extra = 13;
+    const sp = Math.max(this.speed, 20);
+    for (const l of lanes) {
+      const n = 1 + rnd(2);
+      for (let i = 0; i < n; i++) {
+        const z = (z0 - 2 - i * 9) * ((sp + extra) / sp);
+        this.addObstacle("low", l, z, 1.3, 0.62, "barrel", () => makeBarrel(), extra, 0, 7);
+      }
+    }
+    this.coinLine(free, z0, z0 - 16, 0.9, 2.1);
+    this.safe = free;
+    return 20;
+  }
+
+  /** railway crossing: all three arms open and close together, hop over a closed arm or wait for it to rise */
+  private rowGate(z0: number) {
+    const ph = Math.random() * 3;
+    for (let l = 0; l < 3; l++) {
+      const o = this.addObstacle("low", l, z0 - 2, 0.9, 1.3, "gate", () => makeGate(), 0, 0, 8);
+      o.phase = ph;
+    }
+    for (let l = 0; l < 3; l++) this.coinArc(l, z0 - 2, 3);
+    return 9;
+  }
+
+  /** maintenance trolley that sweeps across the lanes */
+  private rowSweeper(z0: number) {
+    const o = this.addObstacle("low", 1, z0 - 3, 2.4, 0.9, "sweeper", () => makeSweeper(), 0, 0, 9);
+    o.phase = Math.random() * 6;
+    for (let l = 0; l < 3; l++) this.coinLine(l, z0 + 1, z0 - 8, 0.9, 2.4);
+    return 12;
   }
 
   private rowCombo(z0: number) {
@@ -1904,6 +1986,25 @@ export class Game {
         if (on && o.z > -50 && o.z < 12 && Math.random() < 0.7) {
           this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.8, 0.3, o.z + (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, 4 + Math.random() * 3, 0, 0.7, 0.9, 0.95, 1.0, -0.5);
         }
+      } else if (o.kind === "low" && o.data === 7) {
+        const sp = o.mesh.getObjectByName("spin");
+        if (sp) sp.rotation.x += dt * 9;
+      } else if (o.kind === "low" && o.data === 9) {
+        o.lane = 1 + Math.sin((this.time + o.phase) * 1.5) * 1.15;
+        o.mesh.position.x = laneX(o.lane);
+        const bc = o.mesh.getObjectByName("beacon");
+        if (bc) bc.visible = Math.floor(this.time * 8) % 2 === 0;
+      } else if (o.kind === "low" && (o.data === 8 || o.data === 18)) {
+        const t = (this.time + o.phase) % 3.2;
+        const up = t > 1.7;
+        o.data = up ? 18 : 8;
+        const arm = o.mesh.getObjectByName("arm");
+        if (arm) arm.rotation.z += ((up ? 1.25 : 0) - arm.rotation.z) * Math.min(1, dt * 9);
+        const flash = !up || t > 1.5 ? (Math.floor(this.time * 6) % 2 === 0 ? 2.4 : 0.2) : 0.1;
+        o.mesh.children.forEach((c) => {
+          if (c.name === "lamp") ((c as THREE.Mesh).material as THREE.MeshStandardMaterial).emissiveIntensity = flash;
+        });
+        if (up) o.hit = false;
       } else if (o.kind === "portal") {
         const sw = o.mesh.getObjectByName("swirl");
         if (sw) sw.rotation.z += dt * 2.4;
@@ -2002,7 +2103,7 @@ export class Game {
           this.hit(o, depth < (o.moving ? 2.4 : 1.0) ? "front" : "side");
         }
       } else if (o.kind === "low") {
-        if (!o.hit && p.y < 0.92) this.hit(o, "front");
+        if (!o.hit && o.data !== 18 && p.y < (o.data === 8 ? 1.0 : 0.92)) this.hit(o, "front");
       } else if (o.kind === "over") {
         if (!o.hit && p.y + ph > 1.12 && p.y < 2.9) this.hit(o, "front");
       } else if (o.kind === "pit") {
@@ -2782,6 +2883,11 @@ export class Game {
           portal: () => this.rowPortal(z0),
           train: () => this.rowTrain(z0, 0.5),
           oncoming: () => this.rowOncoming(z0, 0.5),
+          express: () => this.rowMovers(z0, 0.5, true),
+          crawler: () => this.rowMovers(z0, 0.5, false),
+          barrels: () => this.rowBarrels(z0, 0.5),
+          gate: () => this.rowGate(z0),
+          sweeper: () => this.rowSweeper(z0),
         };
         fn[arg as string]?.();
         break;

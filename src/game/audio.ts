@@ -262,6 +262,86 @@ export class AudioEngine {
     this.tone(go ? 880 : 440, t, go ? 0.4 : 0.14, "square", 0.14, this.sfx);
   }
 
+  portal() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 1.2, 0.35, this.sfx, { type: "bandpass", f0: 200, f1: 3500, q: 1.4 });
+    [60, 64, 67, 72, 76, 79].forEach((n, i) => this.tone(NOTE(n), t + i * 0.09, 0.7, "sine", 0.14, this.sfx, { slideTo: NOTE(n + 12) }));
+    this.tone(55, t, 1.0, "sawtooth", 0.15, this.sfx, { slideTo: 220, filter: 700 });
+  }
+  dive() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 1.4, 0.4, this.sfx, { type: "highpass", f0: 600, f1: 2600 });
+    this.tone(880, t, 1.2, "sine", 0.1, this.sfx, { slideTo: 120 });
+  }
+  chute() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 0.35, 0.3, this.sfx, { type: "lowpass", f0: 2500, f1: 300 });
+    this.tone(140, t, 0.25, "triangle", 0.2, this.sfx, { slideTo: 60 });
+  }
+  drill() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 1.0, 0.45, this.sfx, { type: "lowpass", f0: 1800, f1: 200 });
+    for (let i = 0; i < 10; i++) this.tone(70 + (i % 2) * 14, t + i * 0.08, 0.1, "sawtooth", 0.14, this.sfx, { filter: 800 });
+  }
+  hover() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(180, t, 0.5, "sine", 0.18, this.sfx, { slideTo: 520 });
+    this.tone(360, t + 0.1, 0.4, "triangle", 0.1, this.sfx, { slideTo: 880 });
+    this.noise(t, 0.4, 0.14, this.sfx, { type: "bandpass", f0: 700, f1: 2200, q: 1.1 });
+  }
+  shieldBreak() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 0.5, 0.35, this.sfx, { type: "highpass", f0: 1200, f1: 5000 });
+    [88, 84, 79, 72].forEach((n, i) => this.tone(NOTE(n), t + i * 0.05, 0.3, "square", 0.09, this.sfx));
+  }
+  box() {
+    if (!this.ctx) return;
+    const t = this.now;
+    [67, 71, 74, 79, 83, 86].forEach((n, i) => {
+      this.tone(NOTE(n), t + i * 0.07, 0.3, "triangle", 0.15, this.sfx);
+      this.tone(NOTE(n + 12), t + i * 0.07, 0.2, "sine", 0.06, this.sfx);
+    });
+  }
+  near() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 0.2, 0.18, this.sfx, { type: "bandpass", f0: 900, f1: 3600, q: 1.3 });
+    this.tone(NOTE(88), t + 0.03, 0.1, "square", 0.07, this.sfx);
+  }
+  levelUp() {
+    if (!this.ctx) return;
+    const t = this.now;
+    [72, 76, 79, 84, 88, 91, 96].forEach((n, i) => this.tone(NOTE(n), t + i * 0.08, 0.35, "square", 0.1, this.sfx));
+  }
+  laser(on: boolean) {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(on ? 1400 : 700, t, 0.12, "sawtooth", 0.05, this.sfx, { slideTo: on ? 300 : 1200, filter: 3000 });
+  }
+  zone() {
+    if (!this.ctx) return;
+    const t = this.now;
+    [60, 67, 72].forEach((n, i) => this.tone(NOTE(n), t + i * 0.12, 0.6, "sine", 0.14, this.sfx));
+    this.noise(t, 0.8, 0.12, this.sfx, { type: "bandpass", f0: 300, f1: 1400, q: 0.8 });
+  }
+  vent() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noise(t, 0.5, 0.2, this.sfx, { type: "bandpass", f0: 3500, f1: 1800, q: 0.8 });
+  }
+  thud() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(70, t, 0.3, "sine", 0.35, this.sfx, { slideTo: 30 });
+    this.noise(t, 0.25, 0.25, this.sfx, { type: "lowpass", f0: 800 });
+  }
+
   // ---------- music ----------
   startMusic() {
     if (!this.ctx || this.musicPlaying) return;

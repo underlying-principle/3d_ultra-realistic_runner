@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Game, type GameState, type HudData, type Quality, type RunResult } from "./game/Game";
-import { SKINS } from "./game/models";
+import { Game, type GameState, type HudData, type Quality, type RunResult, type TodMode, type ViewMode } from "./game/Game";
 import { audio } from "./game/audio";
 import {
   defaultSave,
@@ -16,6 +15,10 @@ import {
   showRewarded,
   type SaveData,
 } from "./game/platform";
+import { MISSION_TPLS, applyRunStats, cardById, computeMods, grantReward, rollCard, scoreMultiplierForLevel, type MissionSlot, type Reward } from "./game/meta";
+import { CardView, Coin, RewardModal, SoundIcon } from "./ui/common";
+import Hud, { type ToastItem } from "./ui/Hud";
+import MenuScreen from "./ui/MenuScreen";
 
 const EMPTY_HUD: HudData = {
   score: 0,
@@ -25,67 +28,40 @@ const EMPTY_HUD: HudData = {
   jet: 0,
   x2: 0,
   boots: 0,
+  hover: 0,
+  dive: 0,
+  chute: 0,
+  drill: 0,
+  rift: 0,
   caught: false,
   warn: [false, false, false],
   speedNorm: 0,
+  flow: 1,
+  flowFill: 0,
+  shield: 0,
+  zone: "",
+  zoneId: "city",
+  todLabel: "SUNSET",
+  todN: 0,
+  alt: 0,
+  inTunnel: false,
 };
 
 const QUALITIES: Quality[] = ["low", "medium", "high"];
+const VIEWS: ViewMode[] = ["chase", "fps", "action"];
+const MAX_STATS = ["flowMax", "score"];
 
-function Coin({ className = "" }: { className?: string }) {
-  return <span className={`coin-icon ${className}`} />;
+const modsFor = (s: SaveData) => {
+  const m = computeMods(s);
+  m.score *= scoreMultiplierForLevel(s.level);
+  return m;
+};
+
+interface FullResult extends RunResult {
+  completed: MissionSlot[];
+  leveledUp: boolean;
+  drop: string | null;
 }
-
-function IconBtn({ onClick, children, label }: { onClick: () => void; children: React.ReactNode; label: string }) {
-  return (
-    <button
-      aria-label={label}
-      onClick={onClick}
-      className="btn-glass flex h-11 w-11 items-center justify-center rounded-2xl text-white active:scale-95 sm:h-12 sm:w-12"
-    >
-      {children}
-    </button>
-  );
-}
-
-const SoundIcon = ({ off }: { off: boolean }) => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="currentColor" />
-    {off ? (
-      <>
-        <path d="m16 9 5 6" />
-        <path d="m21 9-5 6" />
-      </>
-    ) : (
-      <>
-        <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-        <path d="M18.5 5.5a9 9 0 0 1 0 13" />
-      </>
-    )}
-  </svg>
-);
-
-const PauseIcon = () => (
-  <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-    <rect x="5" y="4" width="5" height="16" rx="1.5" />
-    <rect x="14" y="4" width="5" height="16" rx="1.5" />
-  </svg>
-);
-
-const GfxIcon = () => (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 3 3 8l9 5 9-5-9-5Z" />
-    <path d="m3 13 9 5 9-5" />
-    <path d="m3 17.5 9 5 9-5" opacity=".5" />
-  </svg>
-);
-
-const POWER_META: Array<{ key: "magnet" | "jet" | "x2" | "boots"; label: string; color: string }> = [
-  { key: "magnet", label: "MAGNET", color: "#ff3b4a" },
-  { key: "jet", label: "JETPACK", color: "#ffb52b" },
-  { key: "x2", label: "SCORE x2", color: "#ffd23b" },
-  { key: "boots", label: "SUPER JUMP", color: "#35e0ff" },
-];
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -95,15 +71,20 @@ export default function App() {
   const [hud, setHud] = useState<HudData>(EMPTY_HUD);
   const [save, setSave] = useState<SaveData>(() => loadSave());
   const saveRef = useRef(save);
-  const [result, setResult] = useState<RunResult | null>(null);
-  const [revived, setRevived] = useState(false);
+  const [result, setResult] = useState<FullResult | null>(null);
   const [adBusy, setAdBusy] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
   const [noAd, setNoAd] = useState(false);
+  const [webglError, setWebglError] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [flash, setFlash] = useState<{ color: string; key: number } | null>(null);
+  const [reward, setReward] = useState<{ rewards: Reward[]; title: string } | null>(null);
+  const [landscape, setLandscape] = useState(() => window.innerWidth / window.innerHeight > 1.15);
   const runsSinceAd = useRef(0);
   const stateRef = useRef<GameState>("menu");
-  const [skinView, setSkinView] = useState(save.skin);
-  const [webglError, setWebglError] = useState(false);
+  const toastId = useRef(0);
+  const reviveCount = useRef(0);
+  const bank = useRef<{ coins: number; stats: Record<string, number>; distance: number; counted: boolean }>({ coins: 0, stats: {}, distance: 0, counted: false });
 
   const updateSave = useCallback((patch: Partial<SaveData>) => {
     const next = { ...saveRef.current, ...patch };
@@ -111,6 +92,35 @@ export default function App() {
     setSave(next);
     persistSave(next);
   }, []);
+
+  // ---------------------------------------------------------------- run banking
+  const bankRun = useCallback(
+    (r: RunResult) => {
+      const s = saveRef.current;
+      const base = bank.current;
+      const dCoins = Math.max(0, r.coins - base.coins);
+      const delta: Record<string, number> = {};
+      for (const k of Object.keys(r.stats)) delta[k] = MAX_STATS.includes(k) ? r.stats[k] : Math.max(0, r.stats[k] - (base.stats[k] ?? 0));
+      const mr = applyRunStats({ ...s, coins: s.coins + dCoins }, delta);
+      let patch: Partial<SaveData> = {
+        ...mr.save,
+        best: Math.max(s.best, r.score),
+        totalRuns: s.totalRuns + (base.counted ? 0 : 1),
+        totalCoinsCollected: (s.totalCoinsCollected ?? 0) + dCoins,
+        totalDistance: (s.totalDistance ?? 0) + Math.max(0, r.distance - base.distance),
+      };
+      let drop: string | null = null;
+      if (r.score > 1200 && Math.random() < 0.4 && !base.counted) {
+        drop = rollCard(Math.random() < 0.15 ? "rare" : "common");
+        const cards = { ...s.cards, [drop]: (s.cards[drop] ?? 0) + 1 };
+        patch = { ...patch, cards };
+      }
+      bank.current = { coins: r.coins, stats: { ...r.stats }, distance: r.distance, counted: true };
+      updateSave(patch);
+      return { completed: mr.completed, leveledUp: mr.leveledUp, drop };
+    },
+    [updateSave]
+  );
 
   // ---------------------------------------------------------------- boot
   useEffect(() => {
@@ -130,17 +140,28 @@ export default function App() {
               else gameplayStopped();
             },
             onGameOver: (r) => {
+              const extra = bankRun(r);
+              setResult({ ...r, ...extra });
+            },
+            onToast: (t) => {
+              const id = ++toastId.current;
+              setToasts((a) => [...a.slice(-2), { id, ...t }]);
+              window.setTimeout(() => setToasts((a) => a.filter((x) => x.id !== id)), t.big ? 2600 : 1700);
+            },
+            onFlash: (color) => setFlash({ color, key: Date.now() }),
+            onReward: (r) => updateSave(grantReward(saveRef.current, r)),
+            onView: (v) => updateSave({ view: v }),
+            onHoverRequest: () => {
               const s = saveRef.current;
-              updateSave({
-                coins: s.coins + r.coins,
-                best: Math.max(s.best, r.score),
-                totalRuns: s.totalRuns + 1,
-                totalCoinsCollected: (s.totalCoinsCollected ?? 0) + r.coins,
-              });
-              setResult(r);
+              if (s.boards <= 0) return false;
+              updateSave({ boards: s.boards - 1 });
+              return true;
+            },
+            onQuit: (r) => {
+              bankRun(r);
             },
           },
-          { quality: local.quality, skin: local.skin, best: local.best, muted: local.muted }
+          { quality: local.quality, skin: local.skin, best: local.best, muted: local.muted, view: local.view, tod: local.tod, boardSkin: local.boardSkin, mods: modsFor(local) }
         );
       } catch (e) {
         console.error(e);
@@ -152,6 +173,7 @@ export default function App() {
         return;
       }
       gameRef.current = game;
+      (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave };
       setReady(true);
       await initPlatform();
       const merged = await loadRemoteSave(saveRef.current);
@@ -159,11 +181,14 @@ export default function App() {
       if (merged !== saveRef.current) {
         saveRef.current = merged;
         setSave(merged);
-        setSkinView(merged.skin);
         game.setSkin(merged.skin);
         game.setBest(merged.best);
         game.setQuality(merged.quality);
         game.setMuted(merged.muted);
+        game.setView(merged.view);
+        game.setTod(merged.tod);
+        game.setBoardSkin(merged.boardSkin);
+        game.setMods(modsFor(merged));
       }
       gameReady();
     }, 60);
@@ -173,7 +198,18 @@ export default function App() {
       game?.destroy();
       gameRef.current = null;
     };
-  }, [updateSave]);
+  }, [updateSave, bankRun]);
+
+  // perks follow the equipped runner / cards / level
+  useEffect(() => {
+    gameRef.current?.setMods(modsFor(save));
+  }, [save]);
+
+  useEffect(() => {
+    const onResize = () => setLandscape(window.innerWidth / window.innerHeight > 1.15);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   // ---------------------------------------------------------------- pause on blur
   useEffect(() => {
@@ -200,7 +236,6 @@ export default function App() {
     if (!g || adBusy) return;
     audio.init();
     audio.click();
-    // interstitial every 3rd run (only on Playgama and only if supported)
     if (runsSinceAd.current >= 2 && stateRef.current !== "menu") {
       setAdBusy(true);
       await showInterstitial(
@@ -214,16 +249,21 @@ export default function App() {
     }
     runsSinceAd.current++;
     setResult(null);
-    setRevived(false);
     setNoAd(false);
-    g.setBest(saveRef.current.best);
-    g.start();
-    if (!saveRef.current.tutorialDone) {
+    reviveCount.current = 0;
+    bank.current = { coins: 0, stats: {}, distance: 0, counted: false };
+    const s = saveRef.current;
+    const head = s.useHead && s.headstarts > 0;
+    if (head) updateSave({ headstarts: s.headstarts - 1 });
+    g.setBest(s.best);
+    g.setMods(modsFor(saveRef.current));
+    g.start({ head });
+    if (!s.tutorialDone) {
       setShowTutorial(true);
       window.setTimeout(() => {
         setShowTutorial(false);
         updateSave({ tutorialDone: true });
-      }, 5500);
+      }, 7000);
     }
   }, [adBusy, updateSave]);
 
@@ -238,20 +278,26 @@ export default function App() {
     audio.click();
     gameRef.current?.pause();
   }, []);
-
   const resume = useCallback(() => {
     audio.click();
     gameRef.current?.resume();
   }, []);
-
   const quitToMenu = useCallback(() => {
     audio.click();
-    // count as finished run
-    const r = hud;
-    updateSave({ coins: saveRef.current.coins + r.coins, best: Math.max(saveRef.current.best, r.score), totalRuns: saveRef.current.totalRuns + 1 });
-    audio.stopMusic();
-    gameRef.current?.enterMenu();
-  }, [hud, updateSave]);
+    gameRef.current?.quit();
+  }, []);
+
+  const keyCost = 1 << Math.min(reviveCount.current, 3);
+  const reviveWithKey = useCallback(() => {
+    const g = gameRef.current;
+    const s = saveRef.current;
+    const cost = 1 << Math.min(reviveCount.current, 3);
+    if (!g || s.keys < cost) return;
+    updateSave({ keys: s.keys - cost });
+    reviveCount.current++;
+    setResult(null);
+    g.revive();
+  }, [updateSave]);
 
   const revive = useCallback(async () => {
     const g = gameRef.current;
@@ -263,16 +309,14 @@ export default function App() {
     );
     setAdBusy(false);
     if (ok) {
-      // the run's coins were already banked on game over: take them back so they aren't counted twice
-      if (result) updateSave({ coins: Math.max(0, saveRef.current.coins - result.coins), totalRuns: Math.max(0, saveRef.current.totalRuns - 1) });
-      setRevived(true);
+      reviveCount.current++;
       setResult(null);
       g.revive();
     } else {
       setNoAd(true);
       window.setTimeout(() => setNoAd(false), 2500);
     }
-  }, [adBusy, result, updateSave]);
+  }, [adBusy]);
 
   const toggleMute = useCallback(() => {
     const m = !saveRef.current.muted;
@@ -290,28 +334,24 @@ export default function App() {
     audio.click();
   }, [updateSave]);
 
-  const browseSkin = (d: number) => {
-    const n = (skinView + d + SKINS.length) % SKINS.length;
-    setSkinView(n);
-    gameRef.current?.setSkin(n);
-    audio.click();
-  };
-
-  const owned = save.owned.includes(skinView);
-  const skin = SKINS[skinView];
-  const canBuy = !owned && save.coins >= skin.price;
-
-  const selectOrBuy = () => {
-    if (owned) {
-      updateSave({ skin: skinView });
+  const setView = useCallback(
+    (v: ViewMode) => {
       audio.click();
-    } else if (canBuy) {
-      updateSave({ coins: save.coins - skin.price, owned: [...save.owned, skinView], skin: skinView });
-      audio.buy();
-    }
-  };
+      gameRef.current?.setView(v);
+      updateSave({ view: v });
+    },
+    [updateSave]
+  );
+  const cycleView = useCallback(() => setView(VIEWS[(VIEWS.indexOf(saveRef.current.view) + 1) % VIEWS.length]), [setView]);
+  const setTod = useCallback(
+    (t: TodMode) => {
+      gameRef.current?.setTod(t);
+      updateSave({ tod: t });
+    },
+    [updateSave]
+  );
 
-  // keyboard shortcuts for menus
+  // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = stateRef.current;
@@ -321,18 +361,21 @@ export default function App() {
       } else if ((e.code === "Escape" || e.code === "KeyP") && s === "paused") {
         gameRef.current?.resume();
         e.preventDefault();
-      } else if ((e.code === "Enter" || e.code === "Space") && (s === "menu" || s === "over") && !adBusy) {
+      } else if (e.code === "Enter" && s === "menu" && !adBusy && !reward) {
         e.preventDefault();
         void play();
-      } else if (s === "menu" && e.code === "ArrowLeft") browseSkin(-1);
-      else if (s === "menu" && e.code === "ArrowRight") browseSkin(1);
+      } else if ((e.code === "Enter" || e.code === "Space") && s === "over" && !adBusy) {
+        e.preventDefault();
+        void play();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const canRevive = !revived && rewardedSupported();
-  const selected = save.skin === skinView;
+  const canRevive = rewardedSupported();
+  const getGame = useCallback(() => gameRef.current, []);
+  const reveal = useCallback((rewards: Reward[], title: string) => setReward({ rewards, title }), []);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0b1020] text-white">
@@ -355,185 +398,65 @@ export default function App() {
         </div>
       )}
 
+      {/* ------------------------------------------------ screen flash (zone / dimension warps) */}
+      {flash && <div key={flash.key} className="warp-flash pointer-events-none absolute inset-0 z-30" style={{ background: flash.color }} />}
+
       {/* ------------------------------------------------ menu */}
       {ready && state === "menu" && (
-        <div className="safe-pad pointer-events-none absolute inset-0 z-10 flex flex-col justify-between fade-in">
-          <div className="pointer-events-auto flex items-start justify-between gap-2">
-            <div className="btn-glass flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xl font-black sm:text-2xl">
-              <Coin />
-              <span className="tabular-nums">{save.coins.toLocaleString()}</span>
-            </div>
-            <div className="flex gap-2">
-              <button onClick={cycleQuality} className="btn-glass flex h-11 items-center gap-2 rounded-2xl px-3 text-xs font-extrabold tracking-wider sm:h-12 sm:text-sm">
-                <GfxIcon />
-                {save.quality.toUpperCase()}
-              </button>
-              <IconBtn onClick={toggleMute} label="Toggle sound">
-                <SoundIcon off={save.muted} />
-              </IconBtn>
-            </div>
-          </div>
-
-          <div className="pointer-events-none flex flex-col items-center">
-            <div className="title-font logo-grad text-center text-6xl leading-none sm:text-8xl" style={{ transform: "rotate(-3deg)" }}>
-              RAIL
-              <br className="sm:hidden" /> <span className="sm:ml-3">RUNNER</span>
-            </div>
-            <div className="mt-2 rounded-full bg-black/35 px-4 py-1 text-[11px] font-bold tracking-[0.3em] text-white/85 backdrop-blur sm:text-sm">
-              MIDNIGHT METRO DASH
-            </div>
-          </div>
-
-          <div className="pointer-events-auto flex flex-col items-center gap-3 sm:gap-4">
-            {/* character picker */}
-            <div className="panel flex w-full max-w-md items-center justify-between gap-2 rounded-3xl px-3 py-2.5 sm:px-4">
-              <button onClick={() => browseSkin(-1)} className="btn-glass flex h-11 w-11 items-center justify-center rounded-xl text-2xl font-black active:scale-90" aria-label="Previous runner">
-                ‹
-              </button>
-              <div className="flex min-w-0 flex-1 flex-col items-center">
-                <div className="title-font text-2xl tracking-wider sm:text-3xl">{skin.name}</div>
-                <div className="flex items-center gap-1 text-xs font-bold text-white/70">
-                  {skinView + 1}/{SKINS.length}
-                  <span className="mx-1 inline-block h-1 w-1 rounded-full bg-white/40" />
-                  <span className="inline-flex gap-1">
-                    {SKINS.map((s, i) => (
-                      <span key={s.name} className="h-2 w-2 rounded-full" style={{ background: i === skinView ? "#ffd23b" : "rgba(255,255,255,.3)" }} />
-                    ))}
-                  </span>
-                </div>
-              </div>
-              <button
-                onClick={selectOrBuy}
-                disabled={selected || (!owned && !canBuy)}
-                className={`flex h-11 min-w-[96px] items-center justify-center gap-1.5 rounded-xl px-3 text-sm font-black tracking-wide active:scale-95 disabled:opacity-60 ${
-                  owned ? (selected ? "btn-glass" : "btn-blue") : canBuy ? "btn-orange" : "btn-glass"
-                }`}
-              >
-                {owned ? (
-                  selected ? "✓ ACTIVE" : "SELECT"
-                ) : (
-                  <>
-                    <Coin /> {skin.price}
-                  </>
-                )}
-              </button>
-              <button onClick={() => browseSkin(1)} className="btn-glass flex h-11 w-11 items-center justify-center rounded-xl text-2xl font-black active:scale-90" aria-label="Next runner">
-                ›
-              </button>
-            </div>
-
-            <button
-              onClick={() => void play()}
-              disabled={adBusy}
-              className="btn-play title-font pulse w-full max-w-md rounded-3xl py-3.5 text-4xl tracking-wider text-white stroke-text sm:py-4 sm:text-5xl"
-            >
-              PLAY
-            </button>
-            <div className="flex items-center gap-4 text-[11px] font-bold tracking-wider text-white/75 sm:text-xs">
-              <span>🏆 BEST {save.best.toLocaleString()}</span>
-              <span className="hidden sm:inline">⌨ ARROWS / WASD · SPACE = JUMP</span>
-              <span className="sm:hidden">👆 SWIPE TO PLAY</span>
-            </div>
-          </div>
-        </div>
+        <MenuScreen
+          save={save}
+          update={updateSave}
+          play={() => void play()}
+          adBusy={adBusy}
+          game={getGame}
+          reveal={reveal}
+          landscape={landscape}
+          toggleMute={toggleMute}
+          cycleQuality={cycleQuality}
+          setView={setView}
+          setTod={setTod}
+        />
       )}
 
       {/* ------------------------------------------------ HUD */}
       {ready && (state === "playing" || state === "paused" || state === "dying") && (
-        <div className="safe-pad pointer-events-none absolute inset-0 z-10">
-          {hud.caught && state === "playing" && <div className="danger-vignette absolute inset-0" />}
-          <div className="flex items-start justify-between">
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col leading-none">
-                <span className="title-font stroke-text text-4xl tabular-nums sm:text-5xl">{hud.score.toLocaleString()}</span>
-                <span className="mt-1 text-[11px] font-extrabold tracking-widest text-white/80 drop-shadow">BEST {Math.max(hud.best, save.best).toLocaleString()}</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="btn-glass flex items-center gap-2 rounded-2xl px-3 py-2 text-xl font-black sm:text-2xl">
-                <Coin />
-                <span className="tabular-nums">{hud.coins}</span>
-              </div>
-              <div className="pointer-events-auto">
-                <IconBtn onClick={pause} label="Pause">
-                  <PauseIcon />
-                </IconBtn>
-              </div>
-            </div>
-          </div>
-
-          {/* power-ups */}
-          <div className="mt-3 flex flex-col gap-1.5">
-            {POWER_META.map((p) => {
-              const v = hud[p.key];
-              if (v <= 0) return null;
-              return (
-                <div key={p.key} className="flex w-40 items-center gap-2 rounded-full bg-black/40 px-2 py-1 backdrop-blur">
-                  <span className="h-3 w-3 rounded-full" style={{ background: p.color, boxShadow: `0 0 10px ${p.color}` }} />
-                  <div className="flex-1">
-                    <div className="text-[10px] font-extrabold tracking-wider">{p.label}</div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-white/20">
-                      <div className="h-full rounded-full" style={{ width: `${Math.max(0, v) * 100}%`, background: p.color }} />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* oncoming train warning */}
-          {hud.warn.some(Boolean) && state === "playing" && (
-            <div className="absolute left-1/2 top-[18%] flex w-[min(78vw,420px)] -translate-x-1/2 justify-between">
-              {hud.warn.map((w, i) => (
-                <div key={i} className="flex w-1/3 justify-center">
-                  {w && (
-                    <div className="blink-red flex h-12 w-12 items-center justify-center rounded-full bg-red-600 text-3xl font-black shadow-[0_0_28px_rgba(255,40,60,.9)]">
-                      !
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {hud.caught && state === "playing" && (
-            <div className="absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-red-600/90 px-4 py-1 text-xs font-black tracking-widest shadow-lg">
-              GUARD IS ON YOUR TAIL!
-            </div>
-          )}
-
-          {showTutorial && state === "playing" && (
-            <div className="fade-in absolute inset-x-0 bottom-[14%] flex flex-col items-center gap-3">
-              <div className="panel flex items-center gap-6 rounded-3xl px-6 py-4">
-                <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-                  <span className="text-3xl" style={{ animation: "swipe-x 1.3s ease-in-out infinite" }}>
-                    👆
-                  </span>
-                  CHANGE LANE
-                </div>
-                <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
-                  <span className="text-3xl" style={{ animation: "swipe-y 1.3s ease-in-out infinite" }}>
-                    👆
-                  </span>
-                  JUMP / ROLL
-                </div>
-              </div>
-              <div className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-bold tracking-widest text-white/80">
-                CLIMB RAMPS · GRAB COINS · DODGE TRAINS
-              </div>
-            </div>
-          )}
-        </div>
+        <Hud
+          hud={hud}
+          best={save.best}
+          paused={state === "paused"}
+          dying={state === "dying"}
+          view={save.view}
+          boards={save.boards}
+          toasts={toasts}
+          showTutorial={showTutorial}
+          onPause={pause}
+          onView={cycleView}
+          onHover={() => gameRef.current?.tryHover()}
+        />
       )}
 
       {/* ------------------------------------------------ pause */}
       {ready && state === "paused" && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-sm fade-in">
-          <div className="panel pop-in flex w-[min(88vw,380px)] flex-col items-center gap-4 rounded-[2rem] p-6">
+          <div className="panel pop-in flex w-[min(90vw,400px)] flex-col items-center gap-3 rounded-[2rem] p-5">
             <div className="title-font logo-grad text-5xl">PAUSED</div>
             <button onClick={resume} className="btn-play title-font w-full rounded-2xl py-3 text-3xl tracking-wider stroke-text">
               RESUME
             </button>
+            <div className="grid w-full grid-cols-3 gap-1.5">
+              {(["chase", "fps", "action"] as ViewMode[]).map((v) => (
+                <button key={v} onClick={() => setView(v)} className={`rounded-xl py-2 text-[11px] font-black tracking-wider active:scale-95 ${save.view === v ? "btn-blue" : "btn-glass"}`}>
+                  {v === "fps" ? "👁 1ST PERSON" : v === "chase" ? "🎥 CHASE" : "🎬 ACTION"}
+                </button>
+              ))}
+            </div>
+            <div className="grid w-full grid-cols-4 gap-1.5">
+              {(["auto", "day", "sunset", "night"] as TodMode[]).map((t) => (
+                <button key={t} onClick={() => setTod(t)} className={`rounded-xl py-2 text-[11px] font-black tracking-wider active:scale-95 ${save.tod === t ? "btn-orange" : "btn-glass"}`}>
+                  {t === "auto" ? "🔄 AUTO" : t === "day" ? "☀️ DAY" : t === "sunset" ? "🌇 DUSK" : "🌙 NIGHT"}
+                </button>
+              ))}
+            </div>
             <div className="flex w-full gap-3">
               <button onClick={toggleMute} className="btn-glass flex flex-1 items-center justify-center gap-2 rounded-2xl py-3 font-extrabold">
                 <SoundIcon off={save.muted} /> {save.muted ? "OFF" : "ON"}
@@ -548,35 +471,90 @@ export default function App() {
 
       {/* ------------------------------------------------ game over */}
       {ready && state === "over" && result && (
-        <div className="safe-pad absolute inset-0 z-20 flex items-center justify-center bg-gradient-to-b from-black/30 via-black/10 to-black/70 fade-in">
-          <div className="panel pop-in flex w-[min(92vw,420px)] flex-col items-center gap-3 rounded-[2rem] p-5 sm:p-6">
+        <div className="safe-pad absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-gradient-to-b from-black/30 via-black/10 to-black/70 fade-in">
+          <div className="panel pop-in my-auto flex w-[min(92vw,440px)] flex-col items-center gap-2.5 rounded-[2rem] p-4 sm:p-5">
             <div className="title-font text-4xl text-white stroke-text sm:text-5xl">{result.newBest ? "NEW RECORD!" : "BUSTED!"}</div>
-            <div className="flex w-full flex-col items-center rounded-2xl bg-black/35 py-3">
+            <div className="flex w-full flex-col items-center rounded-2xl bg-black/35 py-2.5">
               <div className="text-[11px] font-extrabold tracking-[0.3em] text-white/70">SCORE</div>
               <div className="title-font logo-grad text-6xl tabular-nums leading-none">{result.score.toLocaleString()}</div>
-              <div className="mt-2 flex gap-5 text-sm font-bold text-white/85">
+              <div className="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm font-bold text-white/85">
                 <span className="flex items-center gap-1.5">
                   <Coin /> +{result.coins}
                 </span>
                 <span>📏 {result.distance.toLocaleString()} m</span>
                 <span>🏆 {result.best.toLocaleString()}</span>
+                <span>🌊 x{result.stats.flowMax}</span>
               </div>
+              {result.zone && <div className="mt-1 text-[11px] font-bold tracking-widest text-white/60">📍 {result.zone}</div>}
             </div>
+
+            {(result.rewards.length > 0 || result.drop) && (
+              <div className="flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl bg-white/8 p-2 text-xs font-bold">
+                {result.rewards.map((r, i) => (
+                  <span key={i} className="rounded-full bg-black/40 px-2.5 py-1">
+                    {r.icon} {r.label}
+                  </span>
+                ))}
+                {result.drop && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black tracking-widest text-yellow-300">CARD DROP!</span>
+                    <div className="w-[92px]">
+                      <CardView id={result.drop} copies={save.cards[result.drop] ?? 1} small />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {result.leveledUp && (
+              <div className="reveal w-full rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-500 py-2 text-center">
+                <div className="title-font text-2xl">LEVEL UP! LV {save.level}</div>
+                <div className="text-xs font-bold">Score bonus x{scoreMultiplierForLevel(save.level).toFixed(1)} · +300 coins</div>
+              </div>
+            )}
+
+            <div className="flex w-full flex-col gap-1">
+              {save.missions.map((m, i) => {
+                const t = MISSION_TPLS.find((x) => x.id === m.tpl)!;
+                const justDone = result.completed.some((c) => c.tpl === m.tpl && c.target === m.target);
+                return (
+                  <div key={i} className={`rounded-xl px-2.5 py-1.5 ${justDone ? "bg-green-600/35 ring-1 ring-green-400" : "bg-black/30"}`}>
+                    <div className="flex items-center justify-between text-[11px] font-black">
+                      <span>
+                        {m.done ? "✅" : t.icon} {t.text(m.target)}
+                      </span>
+                      <span>{justDone ? `+${m.coins}🪙` : `${Math.floor(m.progress)}/${m.target}`}</span>
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/15">
+                      <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-orange-500" style={{ width: `${Math.min(100, (m.progress / m.target) * 100)}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {save.keys >= keyCost && (
+              <button onClick={reviveWithKey} className="btn-orange pulse flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-lg font-black tracking-wide">
+                🔑 USE {keyCost} KEY{keyCost > 1 ? "S" : ""} · CONTINUE <span className="text-xs opacity-80">({save.keys} owned)</span>
+              </button>
+            )}
             {canRevive && (
-              <button onClick={() => void revive()} disabled={adBusy} className="btn-orange pulse flex w-full items-center justify-center gap-2 rounded-2xl py-3 text-lg font-black tracking-wide disabled:opacity-60">
+              <button onClick={() => void revive()} disabled={adBusy} className="btn-blue flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-base font-black tracking-wide disabled:opacity-60">
                 ▶ WATCH AD · CONTINUE RUN
               </button>
             )}
             {noAd && <div className="text-xs font-bold text-yellow-200">No ad available right now – try again later.</div>}
-            <button onClick={() => void play()} disabled={adBusy} className="btn-play title-font w-full rounded-2xl py-3 text-3xl tracking-wider stroke-text disabled:opacity-60">
+            <button onClick={() => void play()} disabled={adBusy} className="btn-play title-font w-full rounded-2xl py-2.5 text-3xl tracking-wider stroke-text disabled:opacity-60">
               {adBusy ? "…" : "PLAY AGAIN"}
             </button>
-            <button onClick={toMenu} className="btn-glass w-full rounded-2xl py-2.5 text-sm font-extrabold tracking-widest">
+            <button onClick={toMenu} className="btn-glass w-full rounded-2xl py-2 text-sm font-extrabold tracking-widest">
               MAIN MENU
             </button>
           </div>
         </div>
       )}
+
+      {reward && <RewardModal rewards={reward.rewards.map((r) => (r.kind === "card" ? { ...r, label: cardById(r.id!).name, icon: cardById(r.id!).icon } : r))} title={reward.title} onClose={() => setReward(null)} />}
     </div>
   );
 }

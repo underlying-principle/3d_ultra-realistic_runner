@@ -20,10 +20,17 @@ import {
   type Runner,
 } from "./models";
 import { Particles, Sky, makeTOD, sampleTOD, type TOD } from "./environment";
-import { makeGlow, rng, type PowerKind } from "./textures";
+import { makeGlow, rng } from "./textures";
+import type { PickupKind } from "./textures2";
+import { BLOCK_DEFS, Props, tintBoard } from "./props";
+import { BIOMES, World, ZONES, type BiomeInfo } from "./biomes";
+import { baseMods, type Mods } from "./mods";
+import { BOARDS, BOARD_TIME, rollBox, type Reward } from "./meta";
 
 export type GameState = "menu" | "playing" | "paused" | "dying" | "over";
 export type Quality = "low" | "medium" | "high";
+export type ViewMode = "chase" | "fps" | "action";
+export type TodMode = "auto" | "day" | "sunset" | "night";
 
 export interface HudData {
   score: number;
@@ -33,9 +40,23 @@ export interface HudData {
   jet: number;
   x2: number;
   boots: number;
-  caught: boolean; // currently being chased (one more mistake = out)
+  hover: number;
+  dive: number;
+  chute: number;
+  drill: number;
+  rift: number;
+  caught: boolean;
   warn: [boolean, boolean, boolean];
   speedNorm: number;
+  flow: number;
+  flowFill: number;
+  shield: number;
+  zone: string;
+  zoneId: string;
+  todLabel: string;
+  todN: number;
+  alt: number;
+  inTunnel: boolean;
 }
 
 export interface RunResult {
@@ -44,12 +65,28 @@ export interface RunResult {
   distance: number;
   best: number;
   newBest: boolean;
+  stats: Record<string, number>;
+  rewards: Reward[];
+  zone: string;
+}
+
+export interface Toast {
+  text: string;
+  sub?: string;
+  color?: string;
+  big?: boolean;
 }
 
 export interface GameEvents {
   onHud: (h: HudData) => void;
   onState: (s: GameState) => void;
   onGameOver: (r: RunResult) => void;
+  onToast: (t: Toast) => void;
+  onFlash: (color: string) => void;
+  onReward: (r: Reward) => void;
+  onView: (v: ViewMode) => void;
+  onHoverRequest: () => boolean;
+  onQuit: (r: RunResult) => void;
 }
 
 const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; decor: number }> = {
@@ -62,15 +99,27 @@ const NUM_CHUNKS = 7;
 const SPAWN_Z = -215;
 const BASE_SPEED = 17;
 const MAX_SPEED = 37;
-const MAX_COINS = 420;
-const POWER_TIME = { magnet: 10, jet: 7, x2: 12, boots: 10 };
+const MAX_COINS = 460;
+const DIVE_SPEED = 30;
+const T_UP = 0.8;
+const T_DIVE = 4.8;
+const DIVE_ALT = 62;
+const CHUTE_ALT = 14;
+const CHUTE_FALL = 4;
+const PORTAL_EVERY = 1250;
+
+type PK = "magnet" | "jet" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "rift";
+const POWER_TIME: Record<PK, number> = { magnet: 10, jet: 7, x2: 12, boots: 10, hover: BOARD_TIME, chute: 9, dive: T_UP + T_DIVE, drill: 12, rift: 18 };
 
 const laneX = (l: number) => (l - 1) * LANE_W;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (n: number) => Math.floor(Math.random() * n);
+const pick = <T,>(a: T[]): T => a[rnd(a.length)];
+
+type ObKind = "train" | "ramp" | "low" | "over" | "block" | "pit" | "laser" | "swing" | "vent" | "portal" | "tunnel" | "gate";
 
 interface Obstacle {
-  kind: "train" | "ramp" | "low" | "over";
+  kind: ObKind;
   lane: number;
   z: number;
   len: number;
@@ -81,6 +130,12 @@ interface Obstacle {
   extra: number;
   moving: boolean;
   warned: boolean;
+  topH: number;
+  data: number;
+  phase: number;
+  near: boolean;
+  label: string;
+  drop: { state: number; y: number; vy: number } | null;
 }
 
 interface Coin {
@@ -89,14 +144,22 @@ interface Coin {
   z: number;
   alive: boolean;
   phase: number;
+  sky: boolean;
 }
 
 interface Pickup {
-  kind: PowerKind;
+  kind: PickupKind;
   mesh: THREE.Group;
   lane: number;
   y: number;
   z: number;
+}
+
+interface Chunk {
+  group: THREE.Group;
+  decor: THREE.Group;
+  ground: THREE.Mesh;
+  biome: string;
 }
 
 export class Game {
@@ -109,19 +172,27 @@ export class Game {
   private bloom: UnrealBloomPass | null = null;
   private sky = new Sky();
   private assets: Assets;
+  private props: Props;
+  private world: World;
   private sun: THREE.DirectionalLight;
   private fill: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
   private tod: TOD = makeTOD();
-  private todCycle = 0;
+  private todCycle = Math.random() * 3;
+  private todMode: TodMode = "auto";
+  private sunDir = new THREE.Vector3();
 
   private runner!: Runner;
   private guard: Runner;
   private skinIndex = 0;
+  private boardSkin = 0;
   private sparks: Particles;
   private dust: Particles;
+  private weather: Particles;
+  private stage: THREE.Group;
+  private shieldMesh: THREE.Mesh;
 
-  private chunks: { group: THREE.Group; decor: THREE.Group }[] = [];
+  private chunks: Chunk[] = [];
   private obstacles: Obstacle[] = [];
   private pools = new Map<string, THREE.Group[]>();
   private coinMesh: THREE.InstancedMesh;
@@ -132,7 +203,6 @@ export class Game {
 
   // state
   state: GameState = "menu";
-  private prevState: GameState = "menu";
   private quality: Quality = "medium";
   private dprScale = 1;
   private raf = 0;
@@ -151,7 +221,7 @@ export class Game {
   private runTime = 0;
   private distance = 0;
   private scoreF = 0;
-  private coinsRun = 0;
+  private coinsF = 0;
   private cursor = -80;
   private rows = 0;
   private safe = 1;
@@ -162,11 +232,48 @@ export class Game {
   private stumbleAnim = 0;
   private inv = 0;
   private dyingT = 0;
+  private fallDeath = false;
   private shake = 0;
   private hudT = 0;
   private dustT = 0;
   private reviveRamp = 1;
-  private power = { magnet: 0, jet: 0, x2: 0, boots: 0 };
+  private power: Record<PK, number> = { magnet: 0, jet: 0, x2: 0, boots: 0, hover: 0, chute: 0, dive: 0, drill: 0, rift: 0 };
+  private powerMax: Record<PK, number> = { ...POWER_TIME };
+  private hoverHits = 0;
+  private hoverDef = BOARDS[0];
+  private shield = 0;
+  private reviveLeft = 0;
+  private headT = 0;
+  private skyMode = 0; // 0 none, 1 dive, 2 glide
+  private skyT = 0;
+  private flowLvl = 1;
+  private flowFill = 0;
+  private flowT = 0;
+  private forced: string | null = null;
+  private lastZone = "city";
+  private zoneId = "city";
+  private menuZone = "city";
+  private lastPortalDist = 0;
+  private riftCoins = 0;
+  private tunnelEnd = 0;
+  private tunnelK = 0;
+  private inTunnel = false;
+  private onRoof = false;
+  private toastT = 0;
+  private stats: Record<string, number> = {};
+  private rewards: Reward[] = [];
+  private mods: Mods = baseMods();
+  private view: ViewMode = "chase";
+  private eyeH = 1.6;
+  private bio = { top: new THREE.Color(), mid: new THREE.Color(), hor: new THREE.Color(), fog: new THREE.Color(), k: 0, fogK: 0, dark: 0, keep: 0 };
+  private god = false;
+  private bioInit = false;
+  private weatherKind = "none";
+  private weatherAcc = 0;
+  private showcase = { x: 0.5, y: 0.5 };
+  private showcaseNow = { x: 0.5, y: 0.5 };
+  private menuDrag = 0;
+  private cloudSprites: THREE.Sprite[] = [];
   private player = {
     x: 0,
     y: 0,
@@ -181,7 +288,7 @@ export class Game {
     tilt: 0,
     wasGrounded: true,
     stepSign: 1,
-    yaw: -2.2,
+    yaw: Math.PI,
   };
   private guardZ = 14;
   private camPos = new THREE.Vector3(3, 1.4, 3.4);
@@ -190,15 +297,24 @@ export class Game {
   private camFov = 58;
 
   // input
-  private touch: { id: number; x: number; y: number; done: boolean } | null = null;
+  private touch: { id: number; x: number; y: number; t: number; moved: boolean } | null = null;
+  private lastTap = 0;
   private cleanup: Array<() => void> = [];
 
-  constructor(container: HTMLElement, events: GameEvents, opts: { quality: Quality; skin: number; best: number; muted: boolean }) {
+  constructor(
+    container: HTMLElement,
+    events: GameEvents,
+    opts: { quality: Quality; skin: number; best: number; muted: boolean; view: ViewMode; tod: TodMode; boardSkin: number; mods: Mods }
+  ) {
     this.container = container;
     this.events = events;
     this.quality = opts.quality;
     this.skinIndex = opts.skin;
     this.best = opts.best;
+    this.view = opts.view;
+    this.todMode = opts.tod;
+    this.boardSkin = opts.boardSkin;
+    this.mods = opts.mods;
     audio.muted = opts.muted;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", stencil: false });
@@ -211,6 +327,8 @@ export class Game {
 
     this.camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1200);
     this.assets = new Assets();
+    this.props = new Props(this.assets);
+    this.world = new World(this.assets, this.props);
 
     // sky + environment lighting
     this.scene.add(this.sky.mesh);
@@ -240,12 +358,13 @@ export class Game {
     // world
     for (let i = 0; i < NUM_CHUNKS; i++) {
       const group = new THREE.Group();
-      group.add(this.assets.getTrackChunk());
+      const track = this.assets.getTrackChunk();
+      group.add(track);
       const decor = new THREE.Group();
       group.add(decor);
       group.position.z = CHUNK_LEN / 2 - i * CHUNK_LEN;
       this.scene.add(group);
-      this.chunks.push({ group, decor });
+      this.chunks.push({ group, decor, ground: track.children[0] as THREE.Mesh, biome: "city" });
     }
 
     // coins
@@ -253,16 +372,54 @@ export class Game {
     this.coinMesh.frustumCulled = false;
     this.coinMesh.castShadow = false;
     for (let i = 0; i < MAX_COINS; i++) {
-      this.coins.push({ x: 0, y: 0, z: 0, alive: false, phase: Math.random() * 6 });
+      this.coins.push({ x: 0, y: 0, z: 0, alive: false, phase: Math.random() * 6, sky: false });
       this.coinMesh.setMatrixAt(i, this.zeroMatrix);
     }
     this.scene.add(this.coinMesh);
 
     // particles
     const glow = makeGlow();
-    this.sparks = new Particles(260, 0.34, glow);
-    this.dust = new Particles(160, 0.9, glow);
-    this.scene.add(this.sparks.points, this.dust.points);
+    this.sparks = new Particles(300, 0.34, glow);
+    this.dust = new Particles(200, 0.9, glow);
+    this.weather = new Particles(520, 0.16, glow);
+    this.scene.add(this.sparks.points, this.dust.points, this.weather.points);
+
+    // clouds used while sky-diving
+    const cm = new THREE.SpriteMaterial({ map: glow, color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false, toneMapped: false });
+    for (let i = 0; i < 26; i++) {
+      const s = new THREE.Sprite(cm);
+      s.scale.set(22 + Math.random() * 20, 12 + Math.random() * 8, 1);
+      s.visible = false;
+      this.scene.add(s);
+      this.cloudSprites.push(s);
+    }
+
+    // menu stage
+    this.stage = new THREE.Group();
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.14, 48), new THREE.MeshStandardMaterial({ color: 0x1a1d2b, metalness: 0.8, roughness: 0.3 }));
+    disc.position.y = 0.07;
+    disc.receiveShadow = true;
+    disc.castShadow = true;
+    this.stage.add(disc);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.97, 0.03, 10, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 2.4, 3.2), toneMapped: false }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.15;
+    this.stage.add(ring);
+    const sg = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: 0x35e0ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    sg.scale.set(3.8, 3.8, 1);
+    sg.position.y = 0.2;
+    this.stage.add(sg);
+    this.stage.position.y = 0.26;
+    this.stage.visible = false;
+    this.scene.add(this.stage);
+
+    // shield bubble
+    this.shieldMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.15, 24, 16),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.6, 2.4), transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+    );
+    this.shieldMesh.visible = false;
+    this.scene.add(this.shieldMesh);
 
     // characters
     this.setSkin(this.skinIndex);
@@ -271,7 +428,6 @@ export class Game {
     this.scene.add(this.guard.root);
 
     this.applyQuality(this.quality);
-    this.populateAllChunks();
     this.resize();
     this.bind();
     this.enterMenu();
@@ -352,33 +508,92 @@ export class Game {
     }
   }
 
-  private populateAllChunks() {
+  // ---------------------------------------------------------------- zones
+  private zoneAt(distAhead: number): string {
+    if (distAhead < 700) return "city";
+    return ZONES[(1 + Math.floor((distAhead - 700) / 900)) % ZONES.length];
+  }
+
+  private biomeFor(c: Chunk): string {
+    if (this.state === "menu" || this.state === "over") return this.menuZone;
+    if (this.forced) return this.forced;
+    return this.zoneAt(this.distance - c.group.position.z);
+  }
+
+  private populateChunk(c: Chunk) {
+    const id = this.biomeFor(c);
+    c.biome = id;
     const cfg = QUALITY[this.quality];
-    for (const c of this.chunks) this.assets.populate(c.decor, rng((Math.random() * 1e9) | 0), cfg.decor);
+    const seed = rng((Math.random() * 1e9) | 0);
+    if (id === "city") {
+      c.ground.visible = true;
+      c.ground.material = this.assets.matGround;
+      for (let i = c.decor.children.length - 1; i >= 0; i--) {
+        const ch = c.decor.children[i];
+        c.decor.remove(ch);
+        ch.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.geometry?.userData?.own) m.geometry.dispose();
+        });
+      }
+      this.assets.populate(c.decor, seed, cfg.decor);
+    } else {
+      this.world.populate(c.decor, id, seed, cfg.decor, c.ground);
+    }
+  }
+
+  private populateAllChunks() {
+    for (const c of this.chunks) this.populateChunk(c);
   }
 
   setQuality(q: Quality) {
     if (q !== this.quality) this.applyQuality(q);
   }
-
   setMuted(m: boolean) {
     audio.setMuted(m);
   }
-
   setBest(b: number) {
     this.best = b;
+  }
+  setView(v: ViewMode) {
+    this.view = v;
+  }
+  setTod(m: TodMode) {
+    this.todMode = m;
+  }
+  setMods(m: Mods) {
+    this.mods = m;
+  }
+  setShowcase(x: number, y: number) {
+    this.showcase.x = x;
+    this.showcase.y = y;
+  }
+  dragMenu(dx: number) {
+    this.menuDrag += dx * 0.012;
+  }
+  setBoardSkin(i: number) {
+    this.boardSkin = i;
+    const b = BOARDS[i] ?? BOARDS[0];
+    tintBoard(this.runner.board, b.edge, b.glow);
   }
 
   setSkin(i: number) {
     this.skinIndex = i;
-    if (this.runner) {
-      this.scene.remove(this.runner.root);
-    }
+    if (this.runner) this.scene.remove(this.runner.root);
     this.runner = buildRunner(SKINS[i] ?? SKINS[0]);
     this.runner.root.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
     });
     this.scene.add(this.runner.root);
+    const b = BOARDS[this.boardSkin] ?? BOARDS[0];
+    tintBoard(this.runner.board, b.edge, b.glow);
+    if (this.state === "menu") {
+      for (let k = 0; k < 26; k++) {
+        const a = Math.random() * Math.PI * 2;
+        this.sparks.spawn(Math.cos(a) * 0.9, 0.2, Math.sin(a) * 0.9, 0, 1.5 + Math.random() * 2, 0, 0.9, 0.5, 1.8, 2.4, -0.5);
+      }
+      this.menuDrag = 0;
+    }
   }
 
   // ===================================================================== input
@@ -404,14 +619,35 @@ export class Game {
         case "KeyS":
           this.roll();
           break;
+        case "KeyH":
+        case "KeyB":
+          this.tryHover();
+          break;
+        case "KeyV":
+        case "KeyC": {
+          const order: ViewMode[] = ["chase", "fps", "action"];
+          this.view = order[(order.indexOf(this.view) + 1) % order.length];
+          this.events.onView(this.view);
+          break;
+        }
         default:
           return;
       }
       e.preventDefault();
     };
+    let menuDown: { id: number; x: number } | null = null;
     const onDown = (e: PointerEvent) => {
+      if (this.state === "menu") {
+        menuDown = { id: e.pointerId, x: e.clientX };
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       if (this.state !== "playing") return;
-      this.touch = { id: e.pointerId, x: e.clientX, y: e.clientY, done: false };
+      this.touch = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
@@ -419,21 +655,37 @@ export class Game {
       }
     };
     const onMove = (e: PointerEvent) => {
+      if (menuDown && menuDown.id === e.pointerId) {
+        this.dragMenu(e.clientX - menuDown.x);
+        menuDown.x = e.clientX;
+        return;
+      }
       const t = this.touch;
       if (!t || t.id !== e.pointerId || this.state !== "playing") return;
       const dx = e.clientX - t.x;
       const dy = e.clientY - t.y;
       const th = Math.max(22, Math.min(this.w, this.h) * 0.045);
       if (Math.abs(dx) < th && Math.abs(dy) < th) return;
+      t.moved = true;
       if (Math.abs(dx) > Math.abs(dy)) this.moveLane(dx > 0 ? 1 : -1);
       else if (dy < 0) this.jump();
       else this.roll();
-      // allow chained swipes without lifting the finger
       t.x = e.clientX;
       t.y = e.clientY;
     };
     const onUp = (e: PointerEvent) => {
-      if (this.touch && this.touch.id === e.pointerId) this.touch = null;
+      if (menuDown && menuDown.id === e.pointerId) menuDown = null;
+      if (this.touch && this.touch.id === e.pointerId) {
+        const t = this.touch;
+        const now = performance.now();
+        if (!t.moved && now - t.t < 220) {
+          if (now - this.lastTap < 320) {
+            this.tryHover();
+            this.lastTap = 0;
+          } else this.lastTap = now;
+        }
+        this.touch = null;
+      }
     };
     const onCtx = (e: Event) => e.preventDefault();
     window.addEventListener("keydown", onKey);
@@ -462,7 +714,6 @@ export class Game {
     const p = this.player;
     const nl = clamp(p.lane + d, 0, 2);
     if (nl === p.lane) {
-      // bumped the edge – little wobble
       this.shake = Math.max(this.shake, 0.15);
       return;
     }
@@ -473,12 +724,14 @@ export class Game {
 
   private jump() {
     const p = this.player;
-    if (this.power.jet > 0) return;
+    if (this.power.jet > 0 || this.skyMode === 1) return;
     if (p.grounded) {
       const boots = this.power.boots > 0;
-      p.vy = boots ? 15.2 : 12.4;
+      const rift = this.power.rift > 0;
+      p.vy = (rift ? 14.2 : boots ? 15.2 : 12.4) * this.mods.jump;
       p.grounded = false;
       p.rolling = 0;
+      this.stats.jumps++;
       audio.jump(boots);
       for (let i = 0; i < 6; i++)
         this.dust.spawn(p.x + (Math.random() - 0.5) * 0.5, p.y + 0.05, (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 2, 0.8 + Math.random(), 1 + Math.random() * 2, 0.5, 0.35, 0.33, 0.3);
@@ -489,16 +742,47 @@ export class Game {
 
   private roll() {
     const p = this.player;
-    if (this.power.jet > 0) return;
+    if (this.power.jet > 0 || this.skyMode === 1) return;
     if (p.grounded) {
       if (p.rolling <= 0) {
         p.rolling = 0.62;
+        this.stats.rolls++;
         audio.roll();
       }
     } else {
       p.vy = Math.min(p.vy, -26);
       p.rollQueued = true;
     }
+  }
+
+  tryHover() {
+    if (this.state !== "playing" || this.power.hover > 0 || this.power.jet > 0 || this.skyMode > 0) return;
+    if (!this.events.onHoverRequest()) {
+      this.toast({ text: "NO HOVERBOARDS", sub: "Grab one in the shop or find a token!", color: "#ff7a7a" });
+      return;
+    }
+    this.startHover();
+  }
+
+  private startHover() {
+    const b = BOARDS[this.boardSkin] ?? BOARDS[0];
+    this.hoverDef = b;
+    const t = BOARD_TIME * this.mods.hover * b.dur;
+    this.power.hover = t;
+    this.powerMax.hover = t;
+    this.hoverHits = b.hits;
+    this.stats.hover++;
+    audio.hover();
+    this.shake = Math.max(this.shake, 0.3);
+    for (let i = 0; i < 20; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.sparks.spawn(this.player.x + Math.cos(a) * 0.6, this.player.y + 0.2, Math.sin(a) * 0.6, Math.cos(a) * 2, 1 + Math.random() * 2, Math.sin(a) * 2, 0.6, 0.5, 2.0, 2.6, 0);
+    }
+    this.toast({ text: "HOVERBOARD!", sub: `${b.name} · absorbs ${b.hits} crash${b.hits > 1 ? "es" : ""}`, color: "#35e0ff" });
+  }
+
+  private toast(t: Toast) {
+    this.events.onToast(t);
   }
 
   // ===================================================================== state API
@@ -510,7 +794,7 @@ export class Game {
   enterMenu() {
     this.clearWorld();
     this.speed = 0;
-    this.power = { magnet: 0, jet: 0, x2: 0, boots: 0 };
+    this.resetPowers();
     this.player.lane = 1;
     this.player.prevLane = 1;
     this.player.x = 0;
@@ -520,19 +804,34 @@ export class Game {
     this.player.grounded = true;
     this.guard.root.visible = false;
     this.stumbleT = 0;
+    this.skyMode = 0;
+    this.forced = null;
     this.runner.jet.visible = false;
+    this.runner.board.visible = false;
+    this.runner.chute.visible = false;
+    this.cloudSprites.forEach((c) => (c.visible = false));
     this.setState("menu");
     audio.setWind(0, false);
+    // random showcase backdrop
+    const nz = ZONES[rnd(ZONES.length)];
+    this.menuZone = nz;
+    this.populateAllChunks();
+    this.setWeather(BIOMES[nz].weather);
   }
 
-  start() {
+  private resetPowers() {
+    this.power = { magnet: 0, jet: 0, x2: 0, boots: 0, hover: 0, chute: 0, dive: 0, drill: 0, rift: 0 };
+    this.hoverHits = 0;
+  }
+
+  start(opts: { head?: boolean } = {}) {
     audio.init();
     audio.resume();
     this.clearWorld();
     this.runTime = 0;
     this.distance = 0;
     this.scoreF = 0;
-    this.coinsRun = 0;
+    this.coinsF = 0;
     this.cursor = -70;
     this.rows = 0;
     this.safe = 1;
@@ -542,8 +841,26 @@ export class Game {
     this.stumbleAnim = 0;
     this.inv = 0;
     this.dyingT = 0;
+    this.fallDeath = false;
     this.reviveRamp = 1;
-    this.power = { magnet: 0, jet: 0, x2: 0, boots: 0 };
+    this.resetPowers();
+    this.skyMode = 0;
+    this.skyT = 0;
+    this.flowLvl = 1;
+    this.flowFill = 0;
+    this.flowT = 0;
+    this.forced = null;
+    this.lastZone = "city";
+    this.zoneId = "city";
+    this.lastPortalDist = 200;
+    this.riftCoins = 0;
+    this.tunnelEnd = 0;
+    this.tunnelK = 0;
+    this.headT = 0;
+    this.shield = this.mods.shield;
+    this.reviveLeft = this.mods.revive;
+    this.rewards = [];
+    this.stats = { coins: 0, distance: 0, jumps: 0, rolls: 0, near: 0, roof: 0, hover: 0, power: 0, rings: 0, rift: 0, drill: 0, boxes: 0, flowMax: 1, score: 0 };
     const p = this.player;
     p.lane = 1;
     p.prevLane = 1;
@@ -557,16 +874,31 @@ export class Game {
     p.phase = 0;
     this.camY = 0;
     this.runner.jet.visible = false;
+    this.runner.board.visible = false;
+    this.runner.chute.visible = false;
     this.guard.root.visible = false;
     this.speed = 0;
+    this.menuZone = "city";
+    this.populateAllChunks();
+    this.setWeather("none");
     this.setState("playing");
     audio.startMusic();
     this.emitHud(true);
+    if (opts.head) {
+      const t = 3 + this.mods.head;
+      this.power.jet = t;
+      this.powerMax.jet = t;
+      this.headT = t;
+      this.inv = t + 1.5;
+      audio.jetpack();
+      this.spawnAirNow();
+      this.toast({ text: "HEAD START!", sub: "Rocket launch", color: "#ffb52b" });
+    }
+    if (this.shield > 0) this.toast({ text: `SHIELD x${this.shield}`, sub: "Protects you from a crash", color: "#35e0ff" });
   }
 
   pause() {
     if (this.state !== "playing") return;
-    this.prevState = this.state;
     this.setState("paused");
     audio.setWind(0, false);
   }
@@ -574,14 +906,37 @@ export class Game {
   resume() {
     if (this.state !== "paused") return;
     this.lastT = performance.now();
-    this.setState(this.prevState === "paused" ? "playing" : "playing");
+    this.setState("playing");
+  }
+
+  private buildResult(): RunResult {
+    const score = Math.floor(this.scoreF);
+    const newBest = score > this.best;
+    this.stats.distance = Math.floor(this.distance);
+    this.stats.score = score;
+    this.stats.coins = Math.floor(this.coinsF);
+    return { score, coins: Math.floor(this.coinsF), distance: Math.floor(this.distance), best: Math.max(this.best, score), newBest, stats: { ...this.stats }, rewards: [...this.rewards], zone: BIOMES[this.zoneId]?.name ?? "" };
+  }
+
+  quit() {
+    const r = this.buildResult();
+    audio.stopMusic();
+    this.enterMenu();
+    this.events.onQuit(r);
   }
 
   revive() {
     if (this.state !== "over") return;
-    // clear everything near the player
+    this.doRevive(3.2);
+    this.setState("playing");
+    audio.startMusic();
+    audio.powerup();
+  }
+
+  private doRevive(inv: number) {
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       const o = this.obstacles[i];
+      if (o.kind === "tunnel" || o.kind === "gate") continue;
       if (o.z - o.len / 2 < 30 && o.z + o.len / 2 > -110) this.releaseObstacle(i);
     }
     for (const c of this.coins) if (c.alive && c.z > -110) c.alive = false;
@@ -590,16 +945,14 @@ export class Game {
     p.vy = 0;
     p.grounded = true;
     p.rolling = 0;
+    this.fallDeath = false;
     this.stumbleT = 0;
     this.stumbleAnim = 0;
-    this.inv = 3.2;
+    this.inv = inv;
     this.dyingT = 0;
     this.reviveRamp = 0;
     this.guard.root.visible = false;
     this.lastT = performance.now();
-    this.setState("playing");
-    audio.startMusic();
-    audio.powerup();
   }
 
   private clearWorld() {
@@ -609,6 +962,37 @@ export class Game {
     this.pickups.length = 0;
     this.sparks.clear();
     this.dust.clear();
+    this.weather.clear();
+  }
+
+  /** instant dimension / zone change hidden behind a flash */
+  private warp(forced: string | null, flash: string) {
+    this.forced = forced;
+    this.populateAllChunks();
+    for (let i = this.obstacles.length - 1; i >= 0; i--) {
+      const o = this.obstacles[i];
+      if (o.z + o.len / 2 < -4) this.releaseObstacle(i);
+    }
+    for (let i = 0; i < MAX_COINS; i++) {
+      const c = this.coins[i];
+      if (c.alive && c.z < -3) {
+        c.alive = false;
+        this.coinMesh.setMatrixAt(i, this.zeroMatrix);
+      }
+    }
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      if (this.pickups[i].z < -3) {
+        this.scene.remove(this.pickups[i].mesh);
+        this.pickups.splice(i, 1);
+      }
+    }
+    this.cursor = -46;
+    this.tunnelEnd = 0;
+    this.inv = Math.max(this.inv, 1.3);
+    this.shake = Math.max(this.shake, 0.8);
+    this.events.onFlash(flash);
+    const b = BIOMES[forced ?? this.zoneAt(this.distance)];
+    this.setWeather(b.weather);
   }
 
   // ===================================================================== pooling
@@ -616,6 +1000,9 @@ export class Game {
     const arr = this.pools.get(key);
     const m = arr && arr.length ? arr.pop()! : make();
     m.visible = true;
+    m.position.y = 0;
+    const mark = m.getObjectByName("mark");
+    if (mark) mark.visible = false;
     this.scene.add(m);
     return m;
   }
@@ -629,13 +1016,15 @@ export class Game {
     this.obstacles.splice(i, 1);
   }
 
-  private addObstacle(kind: Obstacle["kind"], lane: number, z: number, len: number, halfW: number, key: string, make: () => THREE.Group, extra = 0) {
+  private addObstacle(kind: ObKind, lane: number, z: number, len: number, halfW: number, key: string, make: () => THREE.Group, extra = 0, topH = 0, data = 0) {
     const mesh = this.acquire(key, make);
     mesh.position.set(laneX(lane), 0, z);
-    this.obstacles.push({ kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false });
+    const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null };
+    this.obstacles.push(o);
+    return o;
   }
 
-  private addCoin(x: number, y: number, z: number) {
+  private addCoin(x: number, y: number, z: number, sky = false) {
     for (let i = 0; i < MAX_COINS; i++) {
       const c = this.coins[i];
       if (!c.alive) {
@@ -643,30 +1032,61 @@ export class Game {
         c.x = x;
         c.y = y;
         c.z = z;
+        c.sky = sky;
         return;
       }
     }
   }
 
   // ===================================================================== spawning
+  private biomeAt(z: number): BiomeInfo {
+    if (this.forced) return BIOMES[this.forced];
+    return BIOMES[this.zoneAt(this.distance - z)];
+  }
+
+  private inTunnelAhead() {
+    return this.cursor > this.tunnelEnd && this.tunnelEnd !== 0;
+  }
+
   private addLow(lane: number, z: number) {
-    const v = rnd(2);
-    this.addObstacle("low", lane, z, 0.7, 1.2, `low${v}`, () => this.assets.makeLowBarrier(v));
+    const b = this.biomeAt(z);
+    const v = pick(b.lows);
+    this.addObstacle("low", lane, z, 0.7, 1.2, `low${v}`, () => (v < 2 ? this.assets.makeLowBarrier(v) : this.props.makeLow(v)));
   }
 
   private addOver(lane: number, z: number) {
-    this.addObstacle("over", lane, z, 0.7, 1.3, "over", () => this.assets.makeOverhead());
+    const b = this.biomeAt(z);
+    const v = pick(b.overs);
+    this.addObstacle("over", lane, z, 0.7, 1.3, `over${v}`, () => (v === 0 ? this.assets.makeOverhead() : this.props.makeOver(v)));
   }
 
-  private addTrain(lane: number, zNear: number, cars: number, pal: number, graf: boolean, extra = 0) {
+  private addTrain(lane: number, zNear: number, cars: number, pal: number, graf: boolean, extra = 0, freight = false) {
     const len = cars * CAR_LEN;
     const head = extra > 0;
-    this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `t${cars}|${pal}|${graf ? 1 : 0}|${head ? 1 : 0}`, () => this.assets.makeTrain(cars, pal, graf, head), extra);
+    if (freight) {
+      const v = pal % 4;
+      this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `f${cars}|${v}`, () => this.props.makeFreight(cars, v), extra, TRAIN_TOP);
+    } else {
+      this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `t${cars}|${pal}|${graf ? 1 : 0}|${head ? 1 : 0}`, () => this.assets.makeTrain(cars, pal, graf, head), extra, TRAIN_TOP);
+    }
     return len;
   }
 
   private addRamp(lane: number, zNear: number) {
     this.addObstacle("ramp", lane, zNear - RAMP_LEN / 2, RAMP_LEN, 1.05, "ramp", () => this.assets.makeRamp());
+  }
+
+  private addBlock(lane: number, z: number, v: number) {
+    const d = BLOCK_DEFS[v];
+    return this.addObstacle("block", lane, z - d.len / 2, d.len, 1.15, `blk${v}`, () => this.props.makeBlock(v), 0, d.h, v);
+  }
+
+  private addPit(lane: number, z: number) {
+    this.addObstacle("pit", lane, z, 6, 1.3, "pit", () => this.props.makePit());
+  }
+
+  private addLaser(lane: number, z: number, high: boolean) {
+    this.addObstacle("laser", lane, z, 0.8, 1.3, `laser${high ? 1 : 0}`, () => this.props.makeLaser(high), 0, 0, high ? 1 : 0);
   }
 
   private coinLine(lane: number, zA: number, zB: number, y = 0.9, step = 1.9) {
@@ -680,10 +1100,33 @@ export class Game {
   }
 
   private maybePickup(lane: number, z: number, chance: number) {
-    if (Math.random() > chance) return;
-    const r = Math.random();
-    const kind: PowerKind = r < 0.28 ? "magnet" : r < 0.55 ? "x2" : r < 0.8 ? "boots" : "jetpack";
-    const mesh = this.assets.makePowerup(kind);
+    if (this.skyMode > 0) return;
+    if (Math.random() > chance * this.mods.luck) return;
+    const special = !this.forced && !this.inTunnelAhead() && this.power.jet <= 0;
+    const w: Array<[PickupKind, number]> = [
+      ["magnet", 0.14],
+      ["x2", 0.14],
+      ["boots", 0.11],
+      ["jetpack", 0.11],
+      ["hover", 0.08],
+      ["chute", 0.07],
+      ["box", 0.11],
+      ["key", 0.05],
+      ["dive", special ? 0.06 : 0],
+      ["drill", special ? 0.06 : 0],
+    ];
+    let tot = 0;
+    for (const [, v] of w) tot += v;
+    let r = Math.random() * tot;
+    let kind: PickupKind = "magnet";
+    for (const [k, v] of w) {
+      r -= v;
+      if (r <= 0) {
+        kind = k;
+        break;
+      }
+    }
+    const mesh = this.props.makePickup(kind);
     mesh.position.set(laneX(lane), 1.2, z);
     this.scene.add(mesh);
     this.pickups.push({ kind, mesh, lane, y: 1.2, z });
@@ -692,27 +1135,85 @@ export class Game {
   private spawnRow(z0: number): number {
     const d = clamp(this.distance / 5000, 0, 1);
     this.rows++;
+    const b = this.biomeAt(z0);
+    if (!this.forced && b.id !== this.lastZone) {
+      this.lastZone = b.id;
+      const o = this.addObstacle("gate", 1, z0, 1.5, 0, `gate|${b.id}`, () => this.props.makeZoneGate(b.name));
+      o.label = b.id;
+      o.mesh.position.x = 0;
+    }
+    if (this.skyMode > 0 && this.skyT < 1.8) return 14;
     if (this.power.jet > 0) return this.rowAir(z0);
+    if (this.rows <= 2) return this.rowCoins(z0);
+    const inTun = this.inTunnelAhead();
+    const rift = this.forced === "rift";
+    const mine = this.forced === "mine";
+
+    // dimension portal
+    const dAhead = this.distance - z0;
+    if (!this.forced && !inTun && dAhead - this.lastPortalDist > PORTAL_EVERY && this.rows > 6) {
+      this.lastPortalDist = dAhead;
+      return this.rowPortal(z0);
+    }
+
+    const W: Record<string, number> = {
+      coins: 1.2 - d * 0.5,
+      low: 1.5,
+      over: 1.3,
+      train: 3.4 + d,
+      trainwall: d > 0.03 ? 1.3 + d : 0.3,
+      convoy: 1.0 + d,
+      combo: 0.8 + d,
+      seq: d > 0.15 ? 1 : 0,
+      oncoming: d > 0.04 ? 1.2 + d * 1.2 : 0,
+      block: 1.5,
+      pit: d > 0.02 ? 1.1 : 0.4,
+      laser: d > 0.05 ? 1.0 : 0,
+      swing: d > 0.12 ? 0.7 : 0,
+      vent: d > 0.04 ? 0.6 : 0,
+      drop: d > 0.08 ? 0.7 : 0,
+      tunnel: 0.9,
+    };
+    if (inTun) {
+      W.swing = 0;
+      W.tunnel = 0;
+      W.drop = 0;
+      W.train *= 1.4;
+      W.oncoming *= 1.6;
+      W.trainwall *= 0.5;
+    }
+    if (mine) {
+      W.tunnel = 0;
+      W.swing = 0;
+      W.coins *= 2.4;
+      W.train *= 0.35;
+      W.trainwall = 0;
+      W.convoy = 0;
+      W.oncoming = 0;
+      W.block *= 1.4;
+      W.drop = 0;
+    }
+    if (rift) {
+      W.tunnel = 0;
+      W.coins *= 1.8;
+      W.pit *= 1.8;
+      W.train *= 0.35;
+      W.trainwall = 0;
+      W.convoy = 0;
+      W.oncoming = 0;
+      W.laser *= 1.3;
+      W.block *= 1.3;
+      W.swing = 0;
+    }
+    let tot = 0;
+    for (const k in W) tot += W[k];
+    let r = Math.random() * tot;
     let type = "coins";
-    if (this.rows > 2) {
-      const w: Array<[string, number]> = [
-        ["coins", 1.6 - d * 0.8],
-        ["low", 2.2],
-        ["over", 1.8],
-        ["train", 2.6 + d],
-        ["combo", 1.0 + d * 1.4],
-        ["seq", d > 0.2 ? 1.1 : 0],
-        ["oncoming", d > 0.1 ? 0.9 + d : 0],
-      ];
-      let tot = 0;
-      for (const [, v] of w) tot += v;
-      let r = Math.random() * tot;
-      for (const [k, v] of w) {
-        r -= v;
-        if (r <= 0) {
-          type = k;
-          break;
-        }
+    for (const k in W) {
+      r -= W[k];
+      if (r <= 0) {
+        type = k;
+        break;
       }
     }
     switch (type) {
@@ -722,12 +1223,33 @@ export class Game {
         return this.rowOver(z0, d);
       case "train":
         return this.rowTrain(z0, d);
+      case "trainwall":
+        return this.rowTrainWall(z0);
+      case "convoy": {
+        const l1 = this.rowTrain(z0, d);
+        const l2 = this.rowTrain(z0 - l1 - 5, d);
+        return l1 + l2 + 5;
+      }
       case "combo":
         return this.rowCombo(z0);
       case "seq":
         return this.rowSeq(z0);
       case "oncoming":
         return this.rowOncoming(z0, d);
+      case "block":
+        return this.rowBlock(z0, d);
+      case "pit":
+        return this.rowPit(z0, d);
+      case "laser":
+        return this.rowLaser(z0, d);
+      case "swing":
+        return this.rowSwing(z0);
+      case "vent":
+        return this.rowVent(z0, d);
+      case "drop":
+        return this.rowDrop(z0);
+      case "tunnel":
+        return this.rowTunnel(z0, b);
       default:
         return this.rowCoins(z0);
     }
@@ -741,9 +1263,10 @@ export class Game {
     for (let i = 0; i < n; i++) {
       if (snake && i === Math.floor(n / 2)) lane = clamp(lane + (Math.random() < 0.5 ? -1 : 1), 0, 2);
       this.addCoin(laneX(lane), 0.9, x0 - i * 1.9);
+      if (this.forced === "mine" && i % 2 === 0) this.addCoin(laneX(clamp(lane + 1, 0, 2)), 0.9, x0 - i * 1.9);
     }
     this.safe = lane;
-    this.maybePickup((lane + 1 + rnd(2)) % 3, z0 - 2 - n * 0.95, 0.12);
+    this.maybePickup((lane + 1 + rnd(2)) % 3, z0 - 2 - n * 0.95, 0.13);
     return n * 1.9 + 2;
   }
 
@@ -771,60 +1294,90 @@ export class Game {
   private rowTrain(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const two = d > 0.2 && Math.random() < 0.45;
+    const two = Math.random() < 0.35 + d * 0.35;
     const blocked = two ? others : [others[rnd(2)]];
     const pal = rnd(6);
+    const freight = Math.random() < 0.42;
     let maxLen = 0;
     for (const l of blocked) {
-      const cars = 1 + rnd(3);
+      const cars = 1 + rnd(4);
       const ramp = Math.random() < 0.55;
       let zn = z0;
       let used = 0;
       if (ramp) {
         this.addRamp(l, zn);
-        // coins on the slope
         for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, zn - s);
         zn -= RAMP_LEN;
         used += RAMP_LEN;
       }
-      const len = this.addTrain(l, zn, cars, ramp ? pal : (pal + 1 + rnd(5)) % 6, Math.random() < 0.55);
+      const len = this.addTrain(l, zn, cars, ramp ? pal : (pal + 1 + rnd(5)) % 6, Math.random() < 0.55, 0, freight && Math.random() < 0.85);
       used += len;
       if (ramp) {
         for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
-        if (Math.random() < 0.5) this.maybePickup(l, zn - len / 2, 0.35);
+        if (Math.random() < 0.5) this.maybePickup(l, zn - len / 2, 0.38);
       }
       maxLen = Math.max(maxLen, used);
     }
-    // free lane content
     const r = Math.random();
     if (maxLen > 14 && r < 0.3) {
       this.addLow(free, z0 - maxLen * 0.5);
       this.coinArc(free, z0 - maxLen * 0.5);
     } else if (maxLen > 14 && r < 0.45) {
       this.addOver(free, z0 - maxLen * 0.5);
+    } else if (maxLen > 18 && r < 0.55) {
+      this.addPit(free, z0 - maxLen * 0.5);
+      this.coinArc(free, z0 - maxLen * 0.5, 3);
     }
     this.coinLine(free, z0 - 1, z0 - maxLen + 2, 0.9, 2.2);
     this.safe = free;
     return maxLen + 3;
   }
 
+  /** all three lanes covered by trains: climb the ramp lane and surf the roofs */
+  private rowTrainWall(z0: number) {
+    const rampLane = rnd(3);
+    const cars = 2 + rnd(3);
+    const pal = rnd(6);
+    const freight = Math.random() < 0.4;
+    let maxLen = 0;
+    for (let l = 0; l < 3; l++) {
+      let zn = z0 - (l === rampLane ? 0 : 2 + rnd(5));
+      let used = 0;
+      if (l === rampLane) {
+        this.addRamp(l, zn);
+        for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, zn - s);
+        zn -= RAMP_LEN;
+        used += RAMP_LEN;
+      }
+      const c = cars + (l === rampLane ? 0 : rnd(2));
+      const len = this.addTrain(l, zn, c, (pal + l) % 6, Math.random() < 0.5, 0, freight);
+      used += len + (l === rampLane ? 0 : 2);
+      for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
+      maxLen = Math.max(maxLen, used);
+    }
+    this.maybePickup(rampLane, z0 - 14, 0.5);
+    this.safe = rampLane;
+    return maxLen + 4;
+  }
+
   private rowOncoming(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const two = d > 0.35 && Math.random() < 0.4;
+    const two = d > 0.25 && Math.random() < 0.4;
     const blocked = two ? others : [others[rnd(2)]];
     const extra = 22;
     const sp = Math.max(this.speed, 20);
     const zs = z0 * ((sp + extra) / sp);
     const pal = rnd(6);
-    for (const l of blocked) this.addTrain(l, zs, 1 + rnd(2), pal, false, extra);
+    const freight = Math.random() < 0.4;
+    for (const l of blocked) this.addTrain(l, zs, 1 + rnd(3), pal, false, extra, freight);
     this.coinLine(free, z0 - 1, z0 - 18, 0.9, 2.2);
     this.safe = free;
     return 22;
   }
 
   private rowCombo(z0: number) {
-    const kinds = [0, 1, 2].map(() => rnd(3)); // 0 none,1 low,2 over
+    const kinds = [0, 1, 2].map(() => rnd(3));
     if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
     for (let l = 0; l < 3; l++) {
       if (kinds[l] === 1) {
@@ -855,6 +1408,105 @@ export class Game {
     return (n - 1) * dz + 6;
   }
 
+  private rowBlock(z0: number, d: number) {
+    const b = this.biomeAt(z0);
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const two = Math.random() < 0.3 + d * 0.3;
+    const blocked = two ? others : [pick(others)];
+    let maxLen = 0;
+    for (const l of blocked) {
+      const v = pick(b.blocks);
+      const def = BLOCK_DEFS[v];
+      this.addBlock(l, z0 - 1, v);
+      if (Math.random() < 0.6) this.coinLine(l, z0 - 1, z0 - def.len, def.h + 0.9, 1.5);
+      maxLen = Math.max(maxLen, def.len);
+    }
+    this.coinLine(free, z0, z0 - maxLen - 3, 0.9, 2.1);
+    this.safe = free;
+    return maxLen + 5;
+  }
+
+  private rowPit(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      this.addPit(l, z0 - 3);
+      this.coinArc(l, z0 - 3, 3.4);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    this.coinLine(free[0], z0, z0 - 7, 0.9);
+    if (Math.random() < 0.25) this.maybePickup(free[0], z0 - 3, 0.5);
+    return 9;
+  }
+
+  private rowLaser(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      this.addLaser(l, z0 - 2, Math.random() < 0.5);
+      this.coinLine(l, z0 + 1, z0 - 5, 0.9, 2.2);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    this.coinLine(free[0], z0, z0 - 6, 0.9);
+    return 7;
+  }
+
+  private rowSwing(z0: number) {
+    this.addObstacle("swing", 1, z0 - 3, 1.6, 6, "swing", () => this.props.makeSwing());
+    this.coinLine(rnd(3), z0 + 2, z0 - 8, 0.9, 2.2);
+    return 11;
+  }
+
+  private rowVent(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
+      this.coinArc(l, z0 - 2, 3);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    this.coinLine(free[0], z0, z0 - 6, 0.9);
+    return 7;
+  }
+
+  private rowDrop(z0: number) {
+    const lane = rnd(3);
+    const v = pick(this.biomeAt(z0).blocks);
+    const o = this.addBlock(lane, z0 - 2, v);
+    o.drop = { state: 0, y: 24, vy: 0 };
+    o.mesh.visible = false;
+    const m = o.mesh.getObjectByName("mark");
+    if (m) m.visible = true;
+    for (let l = 0; l < 3; l++) if (l !== lane) this.coinLine(l, z0, z0 - 12, 0.9, 2);
+    return 14;
+  }
+
+  private rowPortal(z0: number) {
+    const lane = rnd(3);
+    const o = this.addObstacle("portal", lane, z0 - 2, 1.4, 1.4, "portal", () => this.props.makePortal());
+    o.hit = false;
+    const others = [0, 1, 2].filter((l) => l !== lane);
+    const pal = rnd(6);
+    this.addTrain(others[0], z0 + 4, 2, pal, true, 0, Math.random() < 0.5);
+    this.addBlock(others[1], z0 - 1, pick([0, 1, 2]));
+    this.coinLine(lane, z0 + 12, z0 - 1, 0.9, 1.8);
+    this.toast({ text: "RIFT DETECTED", sub: "Steer into the portal ahead!", color: "#b06aff" });
+    audio.zone();
+    this.safe = lane;
+    return 20;
+  }
+
+  private rowTunnel(z0: number, b: BiomeInfo) {
+    const len = pick([60, 80, 100]);
+    const v = b.tunnel;
+    const o = this.addObstacle("tunnel", 1, z0 - 2 - len / 2, len, 0, `tun${len}|${v}`, () => this.props.makeTunnel(len, v));
+    o.mesh.position.x = 0;
+    this.tunnelEnd = z0 - 2 - len;
+    this.coinLine(rnd(3), z0, z0 - 8, 0.9);
+    return 8;
+  }
+
   private rowAir(z0: number) {
     const n = 16;
     for (let i = 0; i < n; i++) {
@@ -874,7 +1526,57 @@ export class Game {
     }
   }
 
+  // sky-dive rings: coins laid along the exact descent path
+  private diveY(t: number) {
+    if (t < T_UP + T_DIVE) return DIVE_ALT - (DIVE_ALT - CHUTE_ALT) * ((t - T_UP) / T_DIVE);
+    return CHUTE_ALT - CHUTE_FALL * (t - T_UP - T_DIVE);
+  }
+
+  private spawnDiveCoins() {
+    let i = 0;
+    for (let t = 1.5; t < T_UP + T_DIVE + CHUTE_ALT / CHUTE_FALL - 0.4; t += 0.4) {
+      const lane = clamp(1 + Math.round(Math.sin(i * 0.6) * 1.0), 0, 2);
+      const x = laneX(lane);
+      const y = this.diveY(t) + 0.9;
+      const z = -DIVE_SPEED * t;
+      if (i % 4 === 0) {
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          this.addCoin(x + Math.cos(a) * 1.0, y + Math.sin(a) * 1.0, z, true);
+        }
+      } else this.addCoin(x, y, z, true);
+      i++;
+    }
+  }
+
   // ===================================================================== gameplay update
+  private flowAdd(a: number) {
+    this.flowFill += a * this.mods.flow;
+    this.flowT = 0;
+    while (this.flowFill >= 1 && this.flowLvl < 8) {
+      this.flowFill -= 1;
+      this.flowLvl++;
+      this.stats.flowMax = Math.max(this.stats.flowMax, this.flowLvl);
+      this.toast({ text: `FLOW x${this.flowLvl}`, sub: "Keep it going!", color: "#7dff6a" });
+      audio.powerup();
+    }
+    if (this.flowLvl >= 8) this.flowFill = Math.min(this.flowFill, 1);
+  }
+
+  private flowBreak() {
+    this.flowLvl = 1;
+    this.flowFill = 0;
+  }
+
+  private scoreMult() {
+    let m = (this.power.x2 > 0 ? 2 : 1) * (1 + (this.flowLvl - 1) * 0.25) * this.mods.score;
+    if (this.tod.night > 0.5) m *= this.mods.night;
+    if (this.power.hover > 0) m *= this.hoverDef.score;
+    if (this.onRoof) m *= 1.3 * this.mods.surfer;
+    if (this.power.rift > 0) m *= 1.5;
+    return m;
+  }
+
   private updatePlaying(dt: number) {
     const p = this.player;
     this.runTime += dt;
@@ -882,6 +1584,12 @@ export class Game {
     const target = BASE_SPEED + (MAX_SPEED - BASE_SPEED) * (1 - Math.exp(-this.runTime / 90));
     const ramp = Math.min(1, this.runTime / 1.3);
     let speed = target * (0.25 + 0.75 * ramp * ramp) * (0.4 + 0.6 * this.reviveRamp);
+    if (this.headT > 0) {
+      speed *= 1.3;
+      this.headT -= dt;
+    }
+    if (this.power.rift > 0) speed *= 1.08;
+    if (this.skyMode > 0) speed = Math.max(speed, DIVE_SPEED);
     if (this.slowT > 0) {
       speed *= 0.5 + 0.5 * (1 - this.slowT / 0.45);
       this.slowT -= dt;
@@ -889,22 +1597,25 @@ export class Game {
     this.speed = speed;
     const dz = speed * dt;
     this.distance += dz;
-    const mult = this.power.x2 > 0 ? 2 : 1;
+    const mult = this.scoreMult();
     this.scoreF += dz * mult * 0.6;
 
     // timers
-    for (const k of ["magnet", "jet", "x2", "boots"] as const) {
+    for (const k of ["magnet", "jet", "x2", "boots", "hover", "drill", "rift"] as const) {
       if (this.power[k] > 0) {
         this.power[k] -= dt;
         if (this.power[k] <= 0) {
           this.power[k] = 0;
           audio.powerEnd();
-          if (k === "jet") {
-            this.inv = Math.max(this.inv, 1.8);
-          }
+          this.onPowerEnd(k);
         }
       }
     }
+    if (this.power.chute > 0 && this.skyMode !== 2) {
+      this.power.chute -= dt;
+      if (this.power.chute <= 0) this.power.chute = 0;
+    }
+    if (this.god) this.inv = Math.max(this.inv, 5);
     if (this.inv > 0) this.inv -= dt;
     if (this.stumbleT > 0) this.stumbleT -= dt;
     if (this.stumbleAnim > 0) this.stumbleAnim -= dt;
@@ -913,6 +1624,19 @@ export class Game {
       if (this.streakT <= 0) this.streak = 0;
     }
     if (p.jumpBuf > 0) p.jumpBuf -= dt;
+    if (this.toastT > 0) this.toastT -= dt;
+
+    // flow decay
+    this.flowT += dt;
+    if (this.flowT > 3.5 && this.flowLvl + this.flowFill > 1) {
+      this.flowFill -= dt * 0.1;
+      if (this.flowFill < 0) {
+        if (this.flowLvl > 1) {
+          this.flowLvl--;
+          this.flowFill = 0.7;
+        } else this.flowFill = 0;
+      }
+    }
 
     this.scroll(dz, dt);
 
@@ -925,26 +1649,36 @@ export class Game {
       this.cursor = z0 - len;
     }
 
+    // sky dive sequencing
+    if (this.skyMode > 0) this.updateSky(dt);
+
     // lane smoothing
     const tx = laneX(p.lane);
-    const prevX = p.x;
     p.x += (tx - p.x) * (1 - Math.exp(-17 * dt));
     if (Math.abs(tx - p.x) < 0.002) p.x = tx;
     p.tilt += (clamp((tx - p.x) / LANE_W, -1, 1) - p.tilt) * (1 - Math.exp(-14 * dt));
-    void prevX;
 
     // vertical
     const flying = this.power.jet > 0;
+    const sky1 = this.skyMode === 1;
     const ph = p.rolling > 0 ? 0.8 : 1.7;
-    const ground = flying ? 0 : this.resolveCollisions(dt);
+    this.onRoof = false;
+    const ground = flying || sky1 ? 0 : this.resolveCollisions(dt);
     if (flying) {
       p.y += (5.2 - p.y) * (1 - Math.exp(-3.2 * dt));
       p.vy = 0;
       p.grounded = false;
       p.rolling = 0;
+    } else if (sky1) {
+      p.vy = 0;
+      p.grounded = false;
+      p.rolling = 0;
     } else {
-      const g = this.power.boots > 0 ? 38 : 36;
+      const rift = this.power.rift > 0;
+      let g = this.power.boots > 0 ? 38 : 36;
+      if (rift) g = 20;
       p.vy -= g * dt;
+      if (this.power.chute > 0 && p.vy < -CHUTE_FALL) p.vy = -CHUTE_FALL;
       p.y += p.vy * dt;
       p.wasGrounded = p.grounded;
       if (p.y <= ground) {
@@ -956,9 +1690,11 @@ export class Game {
         }
         p.vy = 0;
         p.grounded = true;
+        if (this.power.chute > 0) this.landFromChute();
         if (p.rollQueued) {
           p.rollQueued = false;
           p.rolling = 0.62;
+          this.stats.rolls++;
           audio.roll();
         }
         if (p.jumpBuf > 0) {
@@ -971,17 +1707,16 @@ export class Game {
     }
     if (p.rolling > 0) p.rolling -= dt;
 
+    // roof surfing bonus
+    if (this.onRoof && p.grounded) {
+      this.stats.roof += dt;
+      this.flowAdd(dt * 0.08);
+    }
+
     // coins & pickups
     this.updateCoins(dt, dz, ph);
     this.updatePickups(dt, dz);
-
-    // moving trains: horn + warnings
-    for (const o of this.obstacles) {
-      if (o.moving && !o.warned && o.z - o.len / 2 > -165) {
-        o.warned = true;
-        audio.horn();
-      }
-    }
+    this.updateObstacleLogic(dt);
 
     // guard
     if (this.stumbleT > 0 || this.state === "dying") {
@@ -992,8 +1727,18 @@ export class Game {
       if (this.guardZ > 14) this.guard.root.visible = false;
     } else this.guardZ = 14;
 
-    // tod
-    this.todCycle += (dz / 1500) * 1.0;
+    // time of day progression
+    if (this.todMode === "auto") this.todCycle += (dz / 1100) * 1.0;
+
+    // tunnel darkness state
+    let inT = false;
+    for (const o of this.obstacles) {
+      if (o.kind === "tunnel" && o.z - o.len / 2 < 1 && o.z + o.len / 2 > -1 && p.y < 9) {
+        inT = true;
+        break;
+      }
+    }
+    this.inTunnel = inT;
 
     // footsteps + dust
     if (p.grounded && p.rolling <= 0 && !flying) {
@@ -1001,12 +1746,13 @@ export class Game {
       const s = Math.sign(Math.sin(p.phase));
       if (s !== p.stepSign) {
         p.stepSign = s;
-        audio.footstep(s > 0);
+        if (this.power.hover <= 0) audio.footstep(s > 0);
       }
       this.dustT -= dt;
       if (this.dustT <= 0) {
         this.dustT = 0.05;
-        this.dust.spawn(p.x + (Math.random() - 0.5) * 0.3, p.y + 0.06, 0.2, (Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 0.6, 1.0, 0.55, 0.28, 0.26, 0.23);
+        if (this.power.hover > 0) this.sparks.spawn(p.x + (Math.random() - 0.5) * 0.3, p.y + 0.1, 0.4, 0, -0.5, 2, 0.35, 0.3, 1.5, 2.0, 0);
+        else this.dust.spawn(p.x + (Math.random() - 0.5) * 0.3, p.y + 0.06, 0.2, (Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 0.6, 1.0, 0.55, 0.28, 0.26, 0.23);
       }
     } else {
       p.phase += dt * 6;
@@ -1016,6 +1762,9 @@ export class Game {
         for (const s of [-1, 1])
           this.sparks.spawn(p.x + s * 0.1 + (Math.random() - 0.5) * 0.08, p.y + 0.55, 0.36, (Math.random() - 0.5) * 0.8, -3 - Math.random() * 3, 3 + Math.random() * 2, 0.4, 2.2, 1.0, 0.25, 0);
     }
+    if (this.skyMode === 1) {
+      for (let i = 0; i < 2; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 2, p.y + 0.5 + (Math.random() - 0.5) * 1.5, 1 + Math.random(), 0, 0, 14, 0.35, 1.2, 1.6, 2.0, 0);
+    }
 
     audio.intensity = clamp((speed - 17) / 20, 0, 1);
     audio.setWind(clamp(speed / MAX_SPEED, 0, 1), true);
@@ -1023,15 +1772,95 @@ export class Game {
     this.emitHud(false, dt);
   }
 
+  private updateSky(dt: number) {
+    const p = this.player;
+    this.skyT += dt;
+    const t = this.skyT;
+    if (this.skyMode === 1) {
+      let y: number;
+      if (t < T_UP) {
+        const u = t / T_UP;
+        y = DIVE_ALT * (1 - Math.pow(1 - u, 3));
+      } else y = DIVE_ALT - (DIVE_ALT - CHUTE_ALT) * clamp((t - T_UP) / T_DIVE, 0, 1);
+      p.y = y;
+      p.vy = 0;
+      this.power.dive = Math.max(0, T_UP + T_DIVE - t);
+      this.inv = Math.max(this.inv, 0.5);
+      if (t >= T_UP + T_DIVE) {
+        this.skyMode = 2;
+        this.power.dive = 0;
+        this.power.chute = 12;
+        this.powerMax.chute = 12;
+        p.vy = -CHUTE_FALL;
+        p.grounded = false;
+        audio.chute();
+        this.shake = Math.max(this.shake, 0.5);
+        this.toast({ text: "PARACHUTE!", sub: "Glide down to the rails", color: "#ff7a7a" });
+      }
+    } else if (this.skyMode === 2) {
+      this.inv = Math.max(this.inv, 0.5);
+    }
+    // keep clouds streaming past
+    for (const c of this.cloudSprites) {
+      c.visible = true;
+      c.position.z += this.speed * dt;
+      if (c.position.z > 20) {
+        c.position.set((Math.random() - 0.5) * 70, p.y - 6 + (Math.random() - 0.3) * 30, -140 - Math.random() * 80);
+      }
+    }
+  }
+
+  private landFromChute() {
+    const p = this.player;
+    this.power.chute = 0;
+    this.runner.chute.visible = false;
+    if (this.skyMode > 0) {
+      this.skyMode = 0;
+      this.inv = Math.max(this.inv, 1.6);
+      this.cloudSprites.forEach((c) => (c.visible = false));
+      this.toast({ text: "PERFECT LANDING", sub: "+ bonus", color: "#7dff6a" });
+      this.coinsF += 25 * this.mods.sky;
+      audio.land();
+      for (let i = 0; i < 30; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.sparks.spawn(p.x, p.y + 0.3, 0, Math.cos(a) * 4, 1 + Math.random() * 4, Math.sin(a) * 4, 0.8, 2.2, 1.7, 0.4, 8);
+      }
+    }
+  }
+
+  private onPowerEnd(k: PK) {
+    const p = this.player;
+    if (k === "jet") this.inv = Math.max(this.inv, 1.8);
+    if (k === "hover") {
+      this.hoverHits = 0;
+      this.inv = Math.max(this.inv, 0.6);
+    }
+    if (k === "drill") {
+      this.warp(null, "#ffe9b0");
+      this.toast({ text: "SURFACE BREACH!", sub: "+100 coins", color: "#ffb52b", big: true });
+      this.coinsF += 100;
+      audio.portal();
+      for (let i = 0; i < 40; i++) this.sparks.spawn(p.x, p.y + 0.5, 0, (Math.random() - 0.5) * 8, 2 + Math.random() * 7, (Math.random() - 0.5) * 8, 1, 2.2, 1.6, 0.5, 12);
+    }
+    if (k === "rift") {
+      this.warp(null, "#ffffff");
+      const bonus = Math.round(120 * this.mods.rift);
+      this.coinsF += bonus;
+      this.toast({ text: "RIFT CLEARED", sub: `+${bonus} coins · ${Math.floor(this.riftCoins)} rift coins`, color: "#b06aff", big: true });
+      audio.portal();
+    }
+  }
+
   private scroll(dz: number, dt: number) {
     for (const c of this.chunks) {
       c.group.position.z += dz;
       if (c.group.position.z > CHUNK_LEN * 1.5) {
         c.group.position.z -= NUM_CHUNKS * CHUNK_LEN;
-        this.assets.populate(c.decor, rng((Math.random() * 1e9) | 0), QUALITY[this.quality].decor);
+        this.populateChunk(c);
       }
     }
     this.cursor += dz;
+    if (this.tunnelEnd !== 0) this.tunnelEnd += dz;
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       const o = this.obstacles[i];
       o.z += dz + o.extra * dt;
@@ -1040,6 +1869,88 @@ export class Game {
     }
     this.sparks.update(dt, dz);
     this.dust.update(dt, dz);
+    this.weather.update(dt, dz);
+    this.spawnWeather(dt);
+  }
+
+  // per-frame behaviour of animated obstacles
+  private updateObstacleLogic(dt: number) {
+    const p = this.player;
+    for (const o of this.obstacles) {
+      if (o.kind === "train" && o.moving && !o.warned && o.z - o.len / 2 > -165) {
+        o.warned = true;
+        audio.horn();
+      }
+      if (o.kind === "laser") {
+        const t = (this.time + o.phase) % 2.6;
+        const on = t < 1.7;
+        const beam = o.mesh.getObjectByName("beam");
+        const tele = o.mesh.getObjectByName("tele");
+        const glow = o.mesh.getObjectByName("beamGlow");
+        if (beam) beam.visible = on;
+        if (glow) glow.visible = on;
+        if (tele) tele.visible = !on;
+        o.hit = o.hit && on;
+      } else if (o.kind === "swing") {
+        const pend = o.mesh.getObjectByName("pend");
+        if (pend) pend.rotation.z = Math.sin(((this.time + o.phase) * Math.PI * 2) / 2.8) * 0.46;
+      } else if (o.kind === "vent") {
+        const t = (this.time + o.phase) % 3.0;
+        const on = t < 1.1;
+        o.data = on ? 1 : 0;
+        const slots = o.mesh.children.filter((c) => c.name === "slot");
+        const pulse = t > 2.4 ? 0.6 + 0.4 * Math.sin(this.time * 30) : on ? 1 : 0.15;
+        for (const s of slots) s.scale.y = pulse > 0.5 ? 1 : 0.4;
+        if (on && o.z > -50 && o.z < 12 && Math.random() < 0.7) {
+          this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.8, 0.3, o.z + (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 0.8, 4 + Math.random() * 3, 0, 0.7, 0.9, 0.95, 1.0, -0.5);
+        }
+      } else if (o.kind === "portal") {
+        const sw = o.mesh.getObjectByName("swirl");
+        if (sw) sw.rotation.z += dt * 2.4;
+        const r1 = o.mesh.getObjectByName("ring");
+        const r2 = o.mesh.getObjectByName("ring2");
+        if (r1) r1.rotation.z -= dt * 0.8;
+        if (r2) r2.rotation.z += dt * 1.6;
+        if (!o.hit && Math.abs(p.x - laneX(o.lane)) < 1.5 && o.z - o.len / 2 < 0.3 && o.z + o.len / 2 > -0.3 && p.y < 4.6 && this.skyMode === 0) {
+          o.hit = true;
+          this.enterRift();
+        }
+      } else if (o.kind === "gate") {
+        if (!o.hit && o.z > 0) {
+          o.hit = true;
+          this.zoneId = o.label;
+          this.toast({ text: BIOMES[o.label].name, sub: "NEW ZONE", color: "#ffd23b", big: true });
+          audio.zone();
+        }
+      }
+      if (o.drop) {
+        const dr = o.drop;
+        const mark = o.mesh.getObjectByName("mark") as THREE.Mesh | undefined;
+        if (dr.state === 0 && o.z > -Math.max(46, this.speed * 1.9)) {
+          dr.state = 1;
+          o.mesh.visible = true;
+        }
+        if (dr.state === 1) {
+          dr.vy -= 46 * dt;
+          dr.y += dr.vy * dt;
+          if (dr.y <= 0) {
+            dr.y = 0;
+            dr.state = 2;
+            if (o.z > -80) {
+              audio.thud();
+              for (let i = 0; i < 10; i++) this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2, 0.2, o.z + (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 2, 0.8, 0.5, 0.45, 0.4, 1);
+              if (o.z > -40) this.shake = Math.max(this.shake, 0.5);
+            }
+          }
+        }
+        o.mesh.position.y = dr.state === 0 ? 100 : dr.y;
+        if (mark) {
+          mark.position.y = 0.34 - o.mesh.position.y;
+          mark.visible = dr.state < 2;
+          (mark.material as THREE.MeshBasicMaterial).opacity = 0.25 + 0.25 * Math.sin(this.time * 14);
+        }
+      }
+    }
   }
 
   /** returns supporting ground height under the player; triggers hits */
@@ -1054,16 +1965,39 @@ export class Game {
       const zMin = o.z - o.len / 2;
       const zMax = o.z + o.len / 2;
       if (zMax < -hz || zMin > hz) continue;
+      if (o.kind === "tunnel" || o.kind === "gate" || o.kind === "portal") continue;
       const xc = laneX(o.lane);
-      if (Math.abs(p.x - xc) >= o.halfW + hw) continue;
+      if (o.kind === "swing") {
+        const ang = Math.sin(((this.time + o.phase) * Math.PI * 2) / 2.8) * 0.46;
+        const L = 6.8;
+        const bx = Math.sin(ang) * L;
+        const by = 8.1 - Math.cos(ang) * L;
+        if (Math.abs(p.x - bx) < 0.72 + hw && p.y < by + 0.72 && p.y + ph > by - 0.72 && !o.hit && Math.abs(o.z) < 0.9) {
+          this.hit(o, "front");
+          o.hit = true;
+        }
+        continue;
+      }
+      const dx = Math.abs(p.x - xc);
+      if (dx >= o.halfW + hw) {
+        // near-miss detection for solid obstacles
+        if ((o.kind === "train" || o.kind === "block") && !o.near && dx < o.halfW + hw + 0.5 && p.y < o.topH - 0.2 && this.inv <= 0) {
+          o.near = true;
+          this.nearMiss();
+        }
+        continue;
+      }
       if (o.kind === "ramp") {
         const t = clamp(zMax / o.len, 0, 1);
         const hgt = TRAIN_TOP * t;
         if (p.y >= hgt - tol) ground = Math.max(ground, hgt);
         else this.hit(o, "side");
-      } else if (o.kind === "train") {
-        if (p.y >= TRAIN_TOP - tol) ground = Math.max(ground, TRAIN_TOP);
-        else {
+      } else if (o.kind === "train" || o.kind === "block") {
+        if (o.drop && o.drop.state < 2) continue;
+        if (p.y >= o.topH - tol) {
+          ground = Math.max(ground, o.topH);
+          if (o.kind === "train") this.onRoof = true;
+        } else {
           const depth = zMax + hz;
           this.hit(o, depth < (o.moving ? 2.4 : 1.0) ? "front" : "side");
         }
@@ -1071,22 +2005,84 @@ export class Game {
         if (!o.hit && p.y < 0.92) this.hit(o, "front");
       } else if (o.kind === "over") {
         if (!o.hit && p.y + ph > 1.12 && p.y < 2.9) this.hit(o, "front");
+      } else if (o.kind === "pit") {
+        if (p.y < 0.3 && this.power.hover <= 0 && this.inv <= 0) this.crash(true);
+      } else if (o.kind === "laser") {
+        const t = (this.time + o.phase) % 2.6;
+        if (t < 1.7 && !o.hit) {
+          const high = o.data === 1;
+          if (high ? p.y + ph > 1.15 && p.y < 2.0 : p.y < 0.75) {
+            o.hit = true;
+            this.hit(o, "front");
+          }
+        }
+      } else if (o.kind === "vent") {
+        if (o.data === 1 && !o.hit && p.y < 0.9) {
+          o.hit = true;
+          this.hit(o, "front");
+        }
       }
     }
     return ground;
   }
 
+  private nearMiss() {
+    this.stats.near++;
+    this.flowAdd(0.34);
+    const pts = 25 * this.flowLvl;
+    this.scoreF += pts;
+    audio.near();
+    if (this.toastT <= 0) {
+      this.toast({ text: "NEAR MISS!", sub: `+${pts}`, color: "#ffd23b" });
+      this.toastT = 0.5;
+    }
+    const p = this.player;
+    for (let i = 0; i < 8; i++) this.sparks.spawn(p.x, p.y + 0.8, 0, (Math.random() - 0.5) * 3, Math.random() * 2, (Math.random() - 0.5) * 3, 0.4, 2.0, 1.8, 0.5, 0);
+  }
+
+  /** absorbs a hit with hoverboard / shield. returns true when absorbed */
+  private absorb(): boolean {
+    const p = this.player;
+    let used = false;
+    if (this.hoverHits > 0) {
+      this.hoverHits--;
+      used = true;
+      if (this.hoverHits <= 0) this.power.hover = 0;
+      this.toast({ text: this.hoverHits > 0 ? "BOARD DAMAGED!" : "BOARD BROKE!", sub: "Saved you from a crash", color: "#35e0ff" });
+    } else if (this.shield > 0) {
+      this.shield--;
+      used = true;
+      this.toast({ text: "SHIELD POP!", sub: this.shield > 0 ? `${this.shield} left` : "", color: "#35e0ff" });
+    }
+    if (used) {
+      this.inv = 1.6;
+      this.shake = 1;
+      audio.shieldBreak();
+      navigator.vibrate?.(40);
+      for (let i = 0; i < 36; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.sparks.spawn(p.x, p.y + 0.9, 0, Math.cos(a) * (2 + Math.random() * 5), 1 + Math.random() * 5, Math.sin(a) * 4, 0.7, 0.5, 1.9, 2.5, 6);
+      }
+    }
+    return used;
+  }
+
   private hit(o: Obstacle, type: "front" | "side") {
     if (this.inv > 0 || this.state !== "playing") return;
-    if (type === "front" && o.kind === "train") {
-      this.crash();
+    if (this.absorb()) {
+      if (type === "side") o.hit = true;
+      o.hit = true;
+      return;
+    }
+    this.flowBreak();
+    if (type === "front" && (o.kind === "train" || o.kind === "block")) {
+      this.crash(false);
       return;
     }
     if (this.stumbleT > 0) {
-      this.crash();
+      this.crash(false);
       return;
     }
-    // stumble
     this.stumbleT = 3.4;
     this.stumbleAnim = 0.6;
     this.slowT = 0.45;
@@ -1102,22 +2098,90 @@ export class Game {
     navigator.vibrate?.(60);
   }
 
-  private crash() {
+  private crash(fall: boolean) {
     if (this.state !== "playing") return;
+    if (this.inv > 0 && !fall) return;
+    if (!fall && this.absorb()) return;
+    if (fall && (this.hoverHits > 0 || this.shield > 0)) {
+      // rescued from the pit by the board / shield
+      this.absorb();
+      this.player.y = 0.35;
+      this.player.vy = 13;
+      this.player.grounded = false;
+      return;
+    }
+    if (this.reviveLeft > 0) {
+      this.reviveLeft--;
+      this.doRevive(2.6);
+      this.flowBreak();
+      this.toast({ text: "SECOND WIND!", sub: this.reviveLeft > 0 ? `${this.reviveLeft} more` : "Revive used", color: "#b06aff", big: true });
+      this.events.onFlash("#b06aff");
+      audio.powerup();
+      return;
+    }
     this.setState("dying");
     this.dyingT = 0;
+    this.fallDeath = fall;
     this.shake = 1.7;
     this.power.jet = 0;
+    this.power.hover = 0;
+    this.power.chute = 0;
+    this.skyMode = 0;
     this.runner.jet.visible = false;
     audio.crash();
     audio.stopMusic();
     audio.setWind(0, false);
     navigator.vibrate?.(220);
     const p = this.player;
+    if (fall) this.player.vy = -2;
     for (let i = 0; i < 46; i++) {
       const a = Math.random() * Math.PI * 2;
       this.sparks.spawn(p.x, p.y + 0.9, 0, Math.cos(a) * (2 + Math.random() * 6), 2 + Math.random() * 6, Math.sin(a) * 4, 0.8 + Math.random() * 0.5, 2.2, 1.4, 0.4, 14);
     }
+  }
+
+  private enterRift() {
+    this.stats.rift++;
+    const t = POWER_TIME.rift * this.mods.rift;
+    this.power.rift = t;
+    this.powerMax.rift = t;
+    this.riftCoins = 0;
+    audio.portal();
+    this.warp("rift", "#c9a0ff");
+    this.toast({ text: "THE RIFT", sub: "Low gravity · coins x2", color: "#b06aff", big: true });
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.sparks.spawn(this.player.x, this.player.y + 1, 0, Math.cos(a) * 5, Math.sin(a) * 5 + 1, (Math.random() - 0.5) * 3, 1, 1.6, 0.6, 2.4, 0);
+    }
+  }
+
+  private enterDrill() {
+    this.stats.drill++;
+    const t = POWER_TIME.drill * this.mods.drill;
+    this.power.drill = t;
+    this.powerMax.drill = t;
+    audio.drill();
+    this.warp("mine", "#1a0f08");
+    this.toast({ text: "UNDERGROUND!", sub: "Dig for gold", color: "#ffb52b", big: true });
+    this.shake = 1.4;
+    const p = this.player;
+    for (let i = 0; i < 50; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 2, 0.2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 6, 2 + Math.random() * 6, (Math.random() - 0.5) * 6, 1, 1.4, 0.9, 0.5, 14);
+  }
+
+  private startDive() {
+    const p = this.player;
+    this.skyMode = 1;
+    this.skyT = 0;
+    this.power.dive = T_UP + T_DIVE;
+    this.powerMax.dive = T_UP + T_DIVE;
+    p.grounded = false;
+    p.rolling = 0;
+    this.inv = 1.5;
+    this.spawnDiveCoins();
+    audio.dive();
+    this.events.onFlash("#bfe6ff");
+    this.shake = Math.max(this.shake, 0.6);
+    this.toast({ text: "SKY DIVE!", sub: "Fly through the coin rings", color: "#7fd8ff", big: true });
   }
 
   private updateDying(dt: number) {
@@ -1128,18 +2192,22 @@ export class Game {
     this.guardZ += (2.2 - this.guardZ) * (1 - Math.exp(-4 * dt));
     this.updateCoins(dt, dz, 0.2, true);
     this.updatePickups(dt, dz);
+    this.updateObstacleLogic(dt);
     const p = this.player;
-    // slide / settle
-    if (p.y > 0) {
+    if (this.fallDeath) {
+      p.vy -= 36 * dt;
+      p.y += p.vy * dt;
+    } else if (p.y > 0) {
       p.vy -= 36 * dt;
       p.y = Math.max(0, p.y + p.vy * dt);
     }
     if (this.dyingT > 1.15) {
-      const score = Math.floor(this.scoreF);
-      const newBest = score > this.best;
-      if (newBest) this.best = score;
+      const r = this.buildResult();
+      if (r.newBest) this.best = r.score;
+      // clear the foreground so the result view isn't blocked by hazards
+      for (const o of this.obstacles) if (o.z + o.len / 2 > 1 && o.z - o.len / 2 < 12) o.mesh.visible = false;
       this.setState("over");
-      this.events.onGameOver({ score, coins: this.coinsRun, distance: Math.floor(this.distance), best: this.best, newBest });
+      this.events.onGameOver(r);
     }
   }
 
@@ -1169,14 +2237,15 @@ export class Game {
           c.z += (dzz / d) * sp;
         }
       }
-      if (!noCollect && Math.abs(c.x - p.x) < 0.85 && Math.abs(c.z) < 1.0 && c.y > p.y - 0.25 && c.y < p.y + ph + 0.45) {
+      const reach = c.sky ? 1.2 : 0.85;
+      if (!noCollect && Math.abs(c.x - p.x) < reach && Math.abs(c.z) < (c.sky ? 1.6 : 1.0) && c.y > p.y - (c.sky ? 1.2 : 0.25) && c.y < p.y + ph + (c.sky ? 1.2 : 0.45)) {
         this.collectCoin(c);
         this.coinMesh.setMatrixAt(i, this.zeroMatrix);
         continue;
       }
       dm.position.set(c.x, c.y + Math.sin(this.time * 4 + c.phase) * 0.04, c.z);
       dm.rotation.set(0, this.time * 3.2 + c.phase, 0);
-      dm.scale.setScalar(1);
+      dm.scale.setScalar(c.sky ? 1.25 : 1);
       dm.updateMatrix();
       this.coinMesh.setMatrixAt(i, dm.matrix);
     }
@@ -1185,11 +2254,17 @@ export class Game {
 
   private collectCoin(c: Coin) {
     c.alive = false;
-    this.coinsRun++;
+    let v = this.mods.coin;
+    if (this.power.hover > 0) v *= this.hoverDef.coin;
+    if (this.power.rift > 0) v *= 2 * this.mods.rift;
+    if (c.sky) v *= 1.5 * this.mods.sky;
+    this.coinsF += v;
+    if (this.power.rift > 0) this.riftCoins += v;
+    if (c.sky) this.stats.rings += 0.125;
     this.streak++;
     this.streakT = 0.7;
-    const mult = this.power.x2 > 0 ? 2 : 1;
-    this.scoreF += 8 * mult;
+    this.flowAdd(0.011);
+    this.scoreF += 8 * this.scoreMult();
     audio.coin(this.streak);
     for (let i = 0; i < 5; i++) this.sparks.spawn(c.x, c.y, c.z, (Math.random() - 0.5) * 3, Math.random() * 3, (Math.random() - 0.5) * 3, 0.45, 2.2, 1.7, 0.4, 6);
   }
@@ -1222,24 +2297,83 @@ export class Game {
     void dt;
   }
 
-  private activate(kind: PowerKind) {
-    audio.powerup();
+  private activate(kind: PickupKind) {
+    const m = this.mods;
+    const set = (k: PK, mult: number) => {
+      const t = POWER_TIME[k] * mult;
+      this.power[k] = t;
+      this.powerMax[k] = t;
+    };
+    this.flowAdd(0.2);
     switch (kind) {
       case "magnet":
-        this.power.magnet = POWER_TIME.magnet;
+        audio.powerup();
+        set("magnet", m.magnet);
+        this.stats.power++;
         break;
       case "x2":
-        this.power.x2 = POWER_TIME.x2;
+        audio.powerup();
+        set("x2", m.x2);
+        this.stats.power++;
         break;
       case "boots":
-        this.power.boots = POWER_TIME.boots;
+        audio.powerup();
+        set("boots", m.boots);
+        this.stats.power++;
         break;
       case "jetpack":
-        this.power.jet = POWER_TIME.jet;
+        audio.powerup();
+        set("jet", m.jet);
         audio.jetpack();
         this.player.rolling = 0;
         this.spawnAirNow();
+        this.stats.power++;
         break;
+      case "hover":
+        audio.powerup();
+        if (this.power.hover <= 0) this.startHover();
+        this.stats.power++;
+        break;
+      case "chute": {
+        audio.chute();
+        set("chute", 1);
+        this.power.chute = 10;
+        this.powerMax.chute = 10;
+        const p = this.player;
+        p.vy = 17;
+        p.grounded = false;
+        p.rolling = 0;
+        this.stats.power++;
+        this.toast({ text: "PARACHUTE!", sub: "Float over danger", color: "#ff7a7a" });
+        break;
+      }
+      case "dive":
+        audio.powerup();
+        this.stats.power++;
+        this.startDive();
+        break;
+      case "drill":
+        audio.powerup();
+        this.stats.power++;
+        this.enterDrill();
+        break;
+      case "box": {
+        audio.box();
+        const r = rollBox();
+        this.rewards.push(r);
+        this.stats.boxes++;
+        this.events.onReward(r);
+        this.toast({ text: `${r.icon} ${r.label}`, sub: "MYSTERY BOX", color: "#b06aff", big: true });
+        break;
+      }
+      case "key": {
+        audio.box();
+        const r: Reward = { kind: "keys", amount: 1, label: "Key", icon: "🔑" };
+        this.rewards.push(r);
+        this.events.onReward(r);
+        this.toast({ text: "🔑 KEY FOUND", sub: "Use it to continue after a crash", color: "#ffd23b" });
+        break;
+      }
     }
     this.shake = Math.max(this.shake, 0.3);
   }
@@ -1250,38 +2384,125 @@ export class Game {
     this.hudT = 0.09;
     const warn: [boolean, boolean, boolean] = [false, false, false];
     for (const o of this.obstacles) if (o.moving && o.z - o.len / 2 < 6 && o.z + o.len / 2 > -190) warn[o.lane] = true;
+    const f = (k: PK) => (this.powerMax[k] > 0 ? this.power[k] / this.powerMax[k] : 0);
+    const base = ((this.todCycle % 3) + 3) % 3;
+    const key = Math.floor(base + 0.5) % 3;
     this.events.onHud({
       score: Math.floor(this.scoreF),
-      coins: this.coinsRun,
+      coins: Math.floor(this.coinsF),
       best: Math.max(this.best, Math.floor(this.scoreF)),
-      magnet: this.power.magnet / POWER_TIME.magnet,
-      jet: this.power.jet / POWER_TIME.jet,
-      x2: this.power.x2 / POWER_TIME.x2,
-      boots: this.power.boots / POWER_TIME.boots,
+      magnet: f("magnet"),
+      jet: f("jet"),
+      x2: f("x2"),
+      boots: f("boots"),
+      hover: f("hover"),
+      dive: f("dive"),
+      chute: this.skyMode === 0 ? f("chute") : 0,
+      drill: f("drill"),
+      rift: f("rift"),
       caught: this.stumbleT > 0,
       warn,
       speedNorm: clamp(this.speed / MAX_SPEED, 0, 1),
+      flow: this.flowLvl,
+      flowFill: this.flowFill,
+      shield: this.shield + this.hoverHits,
+      zone: BIOMES[this.forced ?? this.zoneId]?.name ?? "",
+      zoneId: this.forced ?? this.zoneId,
+      todLabel: key === 0 ? "SUNSET" : key === 1 ? "NIGHT" : "DAY",
+      todN: base / 3,
+      alt: Math.max(0, Math.round(this.player.y)),
+      inTunnel: this.inTunnel,
     });
   }
 
+  // ===================================================================== weather
+  private setWeather(k: string) {
+    this.weatherKind = k;
+  }
+
+  private spawnWeather(dt: number) {
+    const k = this.weatherKind;
+    if (k === "none") return;
+    const w = this.weather;
+    const p = this.player;
+    const rate = k === "rain" ? 420 : k === "snow" ? 150 : k === "dust" ? 90 : k === "motes" ? 40 : 55;
+    this.weatherAcc += rate * dt;
+    while (this.weatherAcc >= 1) {
+      this.weatherAcc -= 1;
+      const x = p.x + (Math.random() - 0.5) * 26;
+      const z = -Math.random() * 60 + 6;
+      if (k === "snow") w.spawn(x, 6 + Math.random() * 9, z, (Math.random() - 0.5) * 1.2, -2 - Math.random(), (Math.random() - 0.5) * 0.6, 4, 0.9, 0.95, 1.0, 0);
+      else if (k === "rain") w.spawn(x, 8 + Math.random() * 8, z, -1, -22, 0, 0.55, 0.35, 0.5, 0.8, 0);
+      else if (k === "dust") w.spawn(p.x - 14, 0.3 + Math.random() * 4, z, 6 + Math.random() * 3, 0.2, 0, 2.4, 0.55, 0.4, 0.25, 0);
+      else if (k === "motes") w.spawn(x, 0.5 + Math.random() * 6, z, (Math.random() - 0.5) * 0.6, 0.3 + Math.random() * 0.4, (Math.random() - 0.5) * 0.6, 3.2, 0.7, 1.6, 0.9, 0);
+      else w.spawn(x, 0.3 + Math.random() * 3, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), 0, 2.4, 2.2, 1.0, 0.3, 0);
+    }
+  }
+
   // ===================================================================== visuals
-  private updateTOD() {
+  private updateTOD(dt: number) {
+    // time-of-day mode
+    if (this.todMode !== "auto" && this.state !== "paused") {
+      const targetKey = this.todMode === "sunset" ? 0 : this.todMode === "night" ? 1 : 2;
+      const base = ((this.todCycle % 3) + 3) % 3;
+      const diff = ((targetKey - base + 4.5) % 3) - 1.5;
+      this.todCycle += diff * (1 - Math.exp(-2.2 * dt));
+    }
     const t = this.tod;
     sampleTOD(this.todCycle, t);
+
+    // zone / biome blending target
+    const id = this.forced ?? (this.state === "menu" || this.state === "over" ? this.menuZone : this.zoneId);
+    const b = BIOMES[id];
+    const bio = this.bio;
+    let k = 1 - Math.exp(-1.6 * dt);
+    if (!this.bioInit) {
+      this.bioInit = true;
+      k = 1;
+    }
+    const night = t.night;
+    const sk = b.sky;
+    const tint = (c: number, keep: boolean) => new THREE.Color(c).multiplyScalar(keep ? 1 : 1 - night * 0.7);
+    if (sk) {
+      bio.top.lerp(tint(sk.top, !!sk.keepNight), k);
+      bio.mid.lerp(tint(sk.mid, !!sk.keepNight), k);
+      bio.hor.lerp(tint(sk.hor, !!sk.keepNight), k);
+      bio.k += (sk.k - bio.k) * k;
+    } else bio.k += (0 - bio.k) * k;
+    bio.fog.lerp(tint(b.fog, b.id === "neon" || b.id === "mine" || b.id === "rift"), k);
+    bio.fogK += (b.fogK - bio.fogK) * k;
+    bio.dark += (clamp(b.dark + this.tunnelK * 0.78, 0, 0.92) - bio.dark) * k;
+    const tgtTun = this.inTunnel ? 1 : 0;
+    this.tunnelK += (tgtTun - this.tunnelK) * (1 - Math.exp(-4 * dt));
+
+    t.top.lerp(bio.top, bio.k);
+    t.mid.lerp(bio.mid, bio.k);
+    t.hor.lerp(bio.hor, bio.k);
     this.applySkyUniforms(this.sky, t);
+    // sun direction follows time of day
+    const e = t.elev;
+    const s = Math.sqrt(Math.max(0, 1 - e * e));
+    this.sunDir.set(-0.55 * s, e, -0.83 * s).normalize();
+    (this.sky.mat.uniforms.uSunDir.value as THREE.Vector3).copy(this.sunDir);
     this.sky.mat.uniforms.uTime.value = this.time;
-    (this.scene.fog as THREE.Fog).color.copy(t.hor);
+    this.sun.position.copy(this.sunDir).multiplyScalar(90).add(new THREE.Vector3(0, 0, -20));
+
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.copy(t.hor).lerp(bio.fog, bio.fogK);
+    fog.near = 60 - bio.dark * 42;
+    fog.far = 235 - bio.dark * 120;
+    const dk = bio.dark;
     this.sun.color.copy(t.sun);
-    this.sun.intensity = t.sunInt;
+    this.sun.intensity = t.sunInt * (1 - dk * 0.92);
     this.fill.color.copy(t.fill);
-    this.fill.intensity = t.fillInt;
+    this.fill.intensity = t.fillInt * (1 - dk * 0.5);
     this.hemi.color.copy(t.hemiSky);
     this.hemi.groundColor.copy(t.hemiGround);
-    this.hemi.intensity = t.hemiInt;
-    this.scene.environmentIntensity = t.env;
-    this.renderer.toneMappingExposure = t.exposure;
-    this.assets.setEmissive(t.night);
-    if (this.bloom) this.bloom.strength = 0.38 + t.night * 0.35;
+    this.hemi.intensity = t.hemiInt * (1 - dk * 0.6);
+    this.scene.environmentIntensity = t.env * (1 - dk * 0.8);
+    this.renderer.toneMappingExposure = t.exposure * (1 + dk * 0.25);
+    this.assets.setEmissive(Math.max(t.night, dk * 0.9));
+    if (this.bloom) this.bloom.strength = 0.38 + Math.max(t.night, dk) * 0.4;
   }
 
   private updateCharacters(dt: number) {
@@ -1290,37 +2511,72 @@ export class Game {
     let mode: PoseMode = "idle";
     let prog = 0;
     const menu = this.state === "menu" || this.state === "over";
+    const playing = this.state === "playing" || this.state === "paused";
+    const hover = this.power.hover > 0 && playing;
+    if (this.state === "menu") mode = "showcase";
     if (this.state === "dying") {
       mode = "fall";
       prog = Math.min(1, this.dyingT / 0.35);
-    } else if (this.state === "playing" || this.state === "paused") {
+    } else if (playing) {
       if (this.stumbleAnim > 0) mode = "stumble";
+      else if (this.skyMode === 1) mode = "dive";
+      else if (this.power.chute > 0 && !p.grounded) mode = "chute";
       else if (this.power.jet > 0) mode = "fly";
       else if (p.rolling > 0) {
         mode = "roll";
         prog = 1 - p.rolling / 0.62;
-      } else if (!p.grounded) mode = "jump";
+      } else if (hover) mode = "surf";
+      else if (!p.grounded) mode = "jump";
       else mode = "run";
     }
-    const pose: Pose = { mode, t: this.time, phase: p.phase, prog, tilt: p.tilt, vy: p.vy };
+    const pose: Pose = { mode, t: this.time, phase: p.phase, prog, tilt: p.tilt, vy: p.vy, speed: playing ? this.speed : 0 };
     poseRunner(r, pose);
     r.jet.visible = this.power.jet > 0 && this.state !== "dying";
+    r.board.visible = hover && this.state !== "dying";
+    r.chute.visible = this.power.chute > 0 && this.state === "playing" && (this.skyMode === 2 || !p.grounded);
+    if (r.chute.visible) {
+      r.chute.rotation.z = -p.tilt * 0.15;
+      const s = 0.9 + Math.sin(this.time * 3) * 0.02;
+      r.chute.scale.set(s, 1, s);
+    }
+    if (r.board.visible) {
+      r.board.rotation.z = -p.tilt * 0.25;
+      r.board.rotation.x = clamp(-p.vy * 0.015, -0.3, 0.3);
+      r.board.children.forEach((c) => {
+        if (c.name === "glow") (c as THREE.Sprite).material.opacity = 0.6 + Math.sin(this.time * 30) * 0.2;
+      });
+    }
 
     // yaw
-    const targetYaw = menu ? -2.2 : -p.tilt * 0.38;
-    p.yaw += (targetYaw - p.yaw) * (1 - Math.exp(-(menu ? 6 : 14) * dt));
-    r.root.position.set(p.x, p.y, 0);
+    const showYaw = Math.PI + 0.45 + Math.sin(this.time * 0.5) * 0.12 + this.menuDrag;
+    const targetYaw = menu ? showYaw : -p.tilt * 0.38;
+    if (menu) {
+      p.yaw = targetYaw;
+    } else p.yaw += (targetYaw - p.yaw) * (1 - Math.exp(-14 * dt));
+    const lift = hover ? 0.22 : 0;
+    const base = menu ? 0.4 : 0;
+    r.root.position.set(p.x, p.y + lift + base, 0);
     r.root.rotation.y = p.yaw;
-    if (this.state === "dying") {
-      r.root.position.y = p.y + (1 - Math.min(1, this.dyingT / 0.35)) * 0;
-      r.pivot.position.y = 0.7 - Math.min(1, this.dyingT / 0.3) * 0.5;
-    } else r.pivot.position.y = 0.7;
+    if (this.state === "dying") r.pivot.position.y = 0.7 - Math.min(1, this.dyingT / 0.3) * 0.5;
+    else r.pivot.position.y = 0.7;
 
     // invulnerability blink
-    const blink = this.inv > 0 && this.state === "playing" && this.power.jet <= 0 && Math.floor(this.time * 18) % 2 === 0;
-    r.root.visible = !blink;
+    const blink = this.inv > 0 && this.state === "playing" && this.power.jet <= 0 && this.skyMode === 0 && this.power.hover <= 0 && Math.floor(this.time * 18) % 2 === 0;
+    const fps = this.view === "fps" && this.state === "playing";
+    r.root.visible = !blink && !fps;
+
+    // shield bubble
+    this.shieldMesh.visible = this.shield > 0 && playing && !fps;
+    if (this.shieldMesh.visible) {
+      this.shieldMesh.position.set(p.x, p.y + 0.9 + lift, 0);
+      const s = 1 + Math.sin(this.time * 5) * 0.03;
+      this.shieldMesh.scale.set(s, s, s);
+    }
+    this.stage.visible = menu;
+    if (menu) this.stage.rotation.y += dt * 0.4;
 
     // guard
+    if (menu) this.guard.root.visible = false;
     if (this.guard.root.visible) {
       const g = this.guard;
       poseRunner(g, { mode: "run", t: this.time, phase: p.phase * 1.08 + 1, prog: 0, tilt: 0, vy: 0 });
@@ -1336,27 +2592,41 @@ export class Game {
     const portraitK = clamp((1.25 - aspect) / 0.8, 0, 1);
     const vfov = 56 + portraitK * 16;
     const half = 5.7;
-    const dist = clamp(half / (Math.tan(THREE.MathUtils.degToRad(vfov) / 2) * aspect), 8.4, 17);
-    this.camY += (p.y - this.camY) * (1 - Math.exp(-5 * dt));
+    const biome = BIOMES[this.forced ?? this.zoneId];
+    const fpsActive = this.view === "fps" && this.state === "playing";
+    const actionCam = this.view === "action";
+    let dist = clamp(half / (Math.tan(THREE.MathUtils.degToRad(vfov) / 2) * aspect), 8.4, 17);
+    if (actionCam) dist *= 0.72;
+    const airK = this.skyMode > 0 ? 1 : 0;
+    this.camY += (p.y - this.camY) * (1 - Math.exp(-(airK ? 3 : 5) * dt));
 
     const tp = new THREE.Vector3();
     const tl = new THREE.Vector3();
     let k = 3.2;
     if (menu) {
-      const a = Math.sin(this.time * 0.35) * 0.28;
-      const L = clamp((aspect - 1.1) / 0.5, 0, 1);
-      const rr = 3.6 + portraitK * 1.6 + L * 0.8;
-      const off = L * 3.6;
-      const rx = Math.cos(0.8 + a);
-      const rz = -Math.sin(0.8 + a);
-      tp.set(Math.sin(0.8 + a) * rr - rx * off, 1.5 + portraitK * 0.2 - L * 0.3, Math.cos(0.8 + a) * rr - rz * off);
-      tl.set(-rx * off, 1.55 + portraitK * 0.15 - L * 0.55, -rz * off);
-      if (this.state === "over") k = 2.0;
+      const dd = this.state === "over" ? 5.8 : 4.7 + portraitK * 2.2;
+      tp.set(Math.sin(0.12) * dd, 1.45, Math.cos(0.12) * dd);
+      tl.set(0, 1.08, 0);
+      k = 4.5;
+      // shift the framing so the runner sits beside / above the UI
+      const f = 1 - Math.exp(-4 * dt);
+      this.showcaseNow.x += (this.showcase.x - this.showcaseNow.x) * f;
+      this.showcaseNow.y += (this.showcase.y - this.showcaseNow.y) * f;
+      this.camera.setViewOffset(this.w, this.h, (0.5 - this.showcaseNow.x) * this.w, (0.5 - this.showcaseNow.y) * this.h, this.w, this.h);
     } else {
+      if (this.camera.view?.enabled) this.camera.clearViewOffset();
       const speedK = clamp(this.speed / MAX_SPEED, 0, 1);
-      tp.set(p.x * 0.55, 3.2 + dist * 0.29 + this.camY * 0.42, dist - speedK * 0.4);
+      const lowY = actionCam ? 0.55 : 1;
+      tp.set(p.x * 0.55, (3.2 + dist * 0.29) * lowY + this.camY * 0.42, dist - speedK * 0.4);
       tl.set(p.x * 0.4, 1.0 + this.camY * 0.75, -11);
       k = 6.5;
+      if (this.skyMode > 0) {
+        tp.set(p.x * 0.4, p.y + 4.2, dist * 0.8);
+        tl.set(p.x * 0.4, p.y - 6, -20);
+        k = 4;
+      }
+      const cap = this.inTunnel ? 7.2 : biome?.camMax;
+      if (cap && this.skyMode === 0) tp.y = Math.min(tp.y, cap);
     }
     const f = 1 - Math.exp(-k * dt);
     this.camPos.lerp(tp, f);
@@ -1366,9 +2636,30 @@ export class Game {
     const ox = (Math.random() - 0.5) * sh * 0.22;
     const oy = (Math.random() - 0.5) * sh * 0.18;
     this.shake = Math.max(0, this.shake - dt * 3.2);
-    this.camera.position.set(this.camPos.x + ox, this.camPos.y + oy, this.camPos.z);
-    this.camera.lookAt(this.camLook);
-    const targetFov = menu ? 42 + portraitK * 14 : vfov + clamp(this.speed / MAX_SPEED, 0, 1) * 6 + (this.power.jet > 0 ? 5 : 0);
+
+    let targetFov = menu ? 38 + portraitK * 12 : vfov + clamp(this.speed / MAX_SPEED, 0, 1) * 6 + (this.power.jet > 0 ? 5 : 0) + (this.skyMode === 1 ? 14 : 0) + (this.power.rift > 0 ? 4 : 0);
+    if (fpsActive) {
+      // ---- first person: eyes of the runner
+      const wantEye = p.rolling > 0 ? 0.95 : 1.58;
+      this.eyeH += (wantEye - this.eyeH) * (1 - Math.exp(-16 * dt));
+      const bob = p.grounded && this.power.hover <= 0 ? Math.sin(p.phase * 2) * 0.045 * clamp(this.speed / 25, 0, 1) : 0;
+      const eyeY = p.y + this.eyeH + bob + (this.power.hover > 0 ? 0.22 : 0);
+      const pos = new THREE.Vector3(p.x + ox * 0.5, eyeY + oy * 0.5, -0.05);
+      let pitch = 0;
+      if (this.skyMode === 1) pitch = -14;
+      else if (this.power.jet > 0) pitch = -2.5;
+      else if (this.power.chute > 0) pitch = -1.5;
+      const look = new THREE.Vector3(p.x * 0.8 - p.tilt * 2.2, eyeY - 0.08 + pitch, -16);
+      this.camPos.copy(pos);
+      this.camLook.copy(look);
+      this.camera.position.copy(pos);
+      this.camera.lookAt(look);
+      this.camera.rotateZ(-p.tilt * 0.12);
+      targetFov = 80 + clamp(this.speed / MAX_SPEED, 0, 1) * 10 + (this.skyMode === 1 ? 12 : 0);
+    } else {
+      this.camera.position.set(this.camPos.x + ox, this.camPos.y + oy, this.camPos.z);
+      this.camera.lookAt(this.camLook);
+    }
     this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-4 * dt));
     if (Math.abs(this.camera.fov - this.camFov) > 0.01) {
       this.camera.fov = this.camFov;
@@ -1407,12 +2698,14 @@ export class Game {
       case "over":
         this.sparks.update(dt, 0);
         this.dust.update(dt, 0);
-        this.todCycle += dt * 0.004;
+        this.weather.update(dt, 0);
+        this.spawnWeather(dt);
+        if (this.todMode === "auto") this.todCycle += dt * 0.012;
         break;
       case "paused":
         break;
     }
-    this.updateTOD();
+    this.updateTOD(dt);
     if (this.state !== "paused") {
       this.updateCharacters(dt);
       this.updateCamera(dt);
@@ -1446,6 +2739,79 @@ export class Game {
       }
     }
   };
+
+  /** debug / test hook */
+  debug(cmd: string, arg?: unknown) {
+    switch (cmd) {
+      case "give":
+        this.activate(arg as PickupKind);
+        break;
+      case "skip":
+        this.distance += arg as number;
+        break;
+      case "portal":
+        this.enterRift();
+        break;
+      case "state":
+        return { state: this.state, y: this.player.y, zone: this.zoneId, forced: this.forced, obstacles: this.obstacles.length, speed: this.speed, sky: this.skyMode, inTunnel: this.inTunnel, view: this.view, power: { ...this.power }, flow: this.flowLvl, dist: this.distance };
+      case "inv":
+        this.god = true;
+        break;
+      case "menuzone":
+        this.menuZone = arg as string;
+        this.populateAllChunks();
+        this.setWeather(BIOMES[this.menuZone].weather);
+        break;
+      case "skin":
+        this.setSkin(arg as number);
+        break;
+      case "row": {
+        for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
+        for (const c of this.coins) c.alive = false;
+        const z0 = -34;
+        const b = this.biomeAt(z0);
+        const fn: Record<string, () => number> = {
+          pit: () => this.rowPit(z0, 0.5),
+          laser: () => this.rowLaser(z0, 0.5),
+          swing: () => this.rowSwing(z0),
+          vent: () => this.rowVent(z0, 0.5),
+          drop: () => this.rowDrop(z0),
+          block: () => this.rowBlock(z0, 0.5),
+          tunnel: () => this.rowTunnel(z0, b),
+          trainwall: () => this.rowTrainWall(z0),
+          portal: () => this.rowPortal(z0),
+          train: () => this.rowTrain(z0, 0.5),
+          oncoming: () => this.rowOncoming(z0, 0.5),
+        };
+        fn[arg as string]?.();
+        break;
+      }
+      case "sim": {
+        const n = Math.round((arg as number) * 30);
+        for (let i = 0; i < n; i++) {
+          const dt = 1 / 30;
+          this.time += dt;
+          if (this.state === "playing") this.updatePlaying(dt);
+          else if (this.state === "dying") this.updateDying(dt);
+          this.updateTOD(dt);
+          this.updateCharacters(dt);
+          this.updateCamera(dt);
+        }
+        return null;
+      }
+      case "lane":
+        this.moveLane(arg as number);
+        break;
+      case "pose":
+        return this.runner.root.visible;
+      case "kinds": {
+        const m: Record<string, number> = {};
+        for (const o of this.obstacles) m[o.kind] = (m[o.kind] ?? 0) + 1;
+        return m;
+      }
+    }
+    return null;
+  }
 
   destroy() {
     cancelAnimationFrame(this.raf);

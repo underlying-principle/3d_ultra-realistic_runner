@@ -1,3 +1,4 @@
+import { newMissionSet, type MissionSlot } from "./meta";
 // Playgama Bridge integration + persistent save data.
 // Everything is defensive: the game runs fine outside the Playgama portal.
 
@@ -18,6 +19,25 @@ export interface SaveData {
   quality: "low" | "medium" | "high";
   tutorialDone: boolean;
   totalCoinsCollected: number;
+  // --- v2 progression
+  keys: number;
+  boards: number;
+  headstarts: number;
+  ownedBoards: number[];
+  boardSkin: number;
+  useHead: boolean;
+  cards: Record<string, number>;
+  equipped: string[];
+  missions: MissionSlot[];
+  level: number;
+  setDone: number;
+  lastDaily: string;
+  dailyStreak: number;
+  view: "chase" | "fps" | "action";
+  tod: "auto" | "day" | "sunset" | "night";
+  totalDistance: number;
+  boxes: number;
+  seenIntro: boolean;
 }
 
 const KEY = "rail_runner_save_v1";
@@ -32,6 +52,24 @@ export const defaultSave = (): SaveData => ({
   quality: "medium",
   tutorialDone: false,
   totalCoinsCollected: 0,
+  keys: 2,
+  boards: 2,
+  headstarts: 1,
+  ownedBoards: [0],
+  boardSkin: 0,
+  useHead: false,
+  cards: {},
+  equipped: [],
+  missions: newMissionSet(1),
+  level: 1,
+  setDone: 0,
+  lastDaily: "",
+  dailyStreak: 0,
+  view: "chase",
+  tod: "auto",
+  totalDistance: 0,
+  boxes: 0,
+  seenIntro: false,
 });
 
 let bridgeReady = false;

@@ -1,0 +1,187 @@
+import type { HudData, ViewMode } from "../game/Game";
+import { Coin, EyeIcon, IconBtn, PauseIcon } from "./common";
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  sub?: string;
+  color?: string;
+  big?: boolean;
+}
+
+const POWER_META: Array<{ key: keyof HudData; label: string; color: string }> = [
+  { key: "rift", label: "THE RIFT", color: "#b06aff" },
+  { key: "drill", label: "UNDERGROUND", color: "#ffb52b" },
+  { key: "dive", label: "SKY DIVE", color: "#7fd8ff" },
+  { key: "chute", label: "PARACHUTE", color: "#ff6a6a" },
+  { key: "hover", label: "HOVERBOARD", color: "#35e0ff" },
+  { key: "jet", label: "JETPACK", color: "#ffb52b" },
+  { key: "magnet", label: "MAGNET", color: "#ff3b4a" },
+  { key: "x2", label: "SCORE x2", color: "#ffd23b" },
+  { key: "boots", label: "SUPER JUMP", color: "#35e0ff" },
+];
+
+const VIEW_LABEL: Record<ViewMode, string> = { chase: "CHASE", fps: "1ST", action: "ACTION" };
+const TOD_ICON: Record<string, string> = { DAY: "☀️", SUNSET: "🌇", NIGHT: "🌙" };
+
+interface Props {
+  hud: HudData;
+  best: number;
+  paused: boolean;
+  dying: boolean;
+  view: ViewMode;
+  boards: number;
+  toasts: ToastItem[];
+  showTutorial: boolean;
+  onPause: () => void;
+  onView: () => void;
+  onHover: () => void;
+}
+
+export default function Hud({ hud, best, paused, dying, view, boards, toasts, showTutorial, onPause, onView, onHover }: Props) {
+  const playing = !paused && !dying;
+  const fill = Math.min(1, hud.flowFill);
+  const hoverOn = hud.hover > 0;
+  return (
+    <div className="safe-pad pointer-events-none absolute inset-0 z-10">
+      {hud.caught && playing && <div className="danger-vignette absolute inset-0" />}
+      {hud.zoneId === "rift" && <div className="rift-vignette absolute inset-0" />}
+      {hud.inTunnel && <div className="tunnel-vignette absolute inset-0" />}
+      {view === "fps" && <div className="fps-vignette absolute inset-0" />}
+
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col leading-none">
+            <span className="title-font stroke-text text-4xl tabular-nums sm:text-5xl">{hud.score.toLocaleString()}</span>
+            <span className="mt-1 text-[11px] font-extrabold tracking-widest text-white/80 drop-shadow">BEST {Math.max(hud.best, best).toLocaleString()}</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-black tracking-widest backdrop-blur">📍 {hud.zone}</span>
+            <span className="rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-black tracking-widest backdrop-blur">
+              {TOD_ICON[hud.todLabel]} {hud.todLabel}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="btn-glass flex items-center gap-2 rounded-2xl px-3 py-2 text-xl font-black sm:text-2xl">
+            <Coin />
+            <span className="tabular-nums">{hud.coins}</span>
+          </div>
+          <div className="pointer-events-auto flex gap-1.5">
+            <button onClick={onView} aria-label="Change camera" className="btn-glass flex h-11 items-center gap-1 rounded-2xl px-2.5 text-[10px] font-black tracking-wider active:scale-95 sm:h-12">
+              <EyeIcon />
+              {VIEW_LABEL[view]}
+            </button>
+            <IconBtn onClick={onPause} label="Pause">
+              <PauseIcon />
+            </IconBtn>
+          </div>
+        </div>
+      </div>
+
+      {/* power-ups */}
+      <div className="mt-2 flex flex-col gap-1.5">
+        {POWER_META.map((p) => {
+          const v = hud[p.key] as number;
+          if (v <= 0) return null;
+          return (
+            <div key={p.key} className="flex w-44 items-center gap-2 rounded-full bg-black/45 px-2 py-1 backdrop-blur">
+              <span className="h-3 w-3 rounded-full" style={{ background: p.color, boxShadow: `0 0 10px ${p.color}` }} />
+              <div className="flex-1">
+                <div className="text-[10px] font-extrabold tracking-wider">{p.label}</div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-white/20">
+                  <div className="h-full rounded-full" style={{ width: `${Math.max(0, v) * 100}%`, background: p.color }} />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        {hud.shield > 0 && (
+          <div className="flex w-44 items-center gap-2 rounded-full bg-cyan-500/25 px-2 py-1 text-[11px] font-black tracking-wider ring-1 ring-cyan-300/60 backdrop-blur">🛡️ SHIELD x{hud.shield}</div>
+        )}
+      </div>
+
+      {/* flow meter */}
+      <div className="absolute bottom-[26%] left-3 flex items-center gap-2 sm:bottom-[30%]">
+        <div className="relative h-16 w-16 rounded-full p-[5px]" style={{ background: `conic-gradient(${hud.flow >= 5 ? "#ff7a1c" : "#7dff6a"} ${fill * 360}deg, rgba(255,255,255,.16) 0deg)` }}>
+          <div className="flex h-full w-full flex-col items-center justify-center rounded-full bg-[#0b1020]/90 leading-none">
+            <span className="text-[8px] font-black tracking-widest text-white/70">FLOW</span>
+            <span className="title-font text-2xl">x{hud.flow}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* sky dive altitude */}
+      {hud.dive > 0 && (
+        <div className="absolute right-3 top-[30%] flex flex-col items-center rounded-2xl bg-black/45 px-3 py-2 backdrop-blur">
+          <span className="text-[9px] font-black tracking-widest text-sky-200">ALTITUDE</span>
+          <span className="title-font text-3xl tabular-nums">{hud.alt}</span>
+          <span className="text-[10px] font-bold text-white/70">METERS</span>
+        </div>
+      )}
+
+      {/* oncoming train warning */}
+      {hud.warn.some(Boolean) && playing && (
+        <div className="absolute left-1/2 top-[18%] flex w-[min(78vw,420px)] -translate-x-1/2 justify-between">
+          {hud.warn.map((w, i) => (
+            <div key={i} className="flex w-1/3 justify-center">
+              {w && <div className="blink-red flex h-12 w-12 items-center justify-center rounded-full bg-red-600 text-3xl font-black shadow-[0_0_28px_rgba(255,40,60,.9)]">!</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {hud.caught && playing && <div className="absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-red-600/90 px-4 py-1 text-xs font-black tracking-widest shadow-lg">GUARD IS ON YOUR TAIL!</div>}
+
+      {/* toasts */}
+      <div className="absolute inset-x-0 top-[22%] flex flex-col items-center gap-1.5">
+        {toasts.map((t) => (
+          <div key={t.id} className="toast-pop flex flex-col items-center rounded-2xl bg-black/55 px-5 py-1.5 text-center backdrop-blur" style={{ borderBottom: `3px solid ${t.color ?? "#fff"}` }}>
+            <span className={`title-font tracking-wide ${t.big ? "text-3xl sm:text-4xl" : "text-xl"}`} style={{ color: t.color ?? "#fff", textShadow: `0 0 18px ${t.color ?? "#fff"}88` }}>
+              {t.text}
+            </span>
+            {t.sub && <span className="text-[11px] font-bold text-white/80">{t.sub}</span>}
+          </div>
+        ))}
+      </div>
+
+      {/* hoverboard button */}
+      {!hoverOn && playing && hud.dive <= 0 && hud.jet <= 0 && (
+        <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
+          <button onClick={onHover} className={`flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${boards > 0 ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
+            🛹
+            <span className="-mt-1 text-[10px] font-black">x{boards}</span>
+          </button>
+        </div>
+      )}
+
+      {showTutorial && playing && (
+        <div className="fade-in absolute inset-x-0 bottom-[14%] flex flex-col items-center gap-3">
+          <div className="panel flex items-center gap-5 rounded-3xl px-5 py-4">
+            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
+              <span className="text-3xl" style={{ animation: "swipe-x 1.3s ease-in-out infinite" }}>
+                👆
+              </span>
+              CHANGE LANE
+            </div>
+            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
+              <span className="text-3xl" style={{ animation: "swipe-y 1.3s ease-in-out infinite" }}>
+                👆
+              </span>
+              JUMP / ROLL
+            </div>
+            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
+              <span className="text-3xl">🛹</span>
+              DOUBLE-TAP / H
+            </div>
+            <div className="flex flex-col items-center gap-1 text-xs font-extrabold tracking-wider">
+              <span className="text-3xl">👁️</span>
+              V = CAMERA
+            </div>
+          </div>
+          <div className="rounded-full bg-black/45 px-3 py-1 text-[11px] font-bold tracking-widest text-white/80">NEAR-MISS TRAINS · SURF ROOFS · ENTER PORTALS</div>
+        </div>
+      )}
+    </div>
+  );
+}

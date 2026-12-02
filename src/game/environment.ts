@@ -59,6 +59,14 @@ void main(){
   float sd = max(dot(d, uSunDir), 0.0);
   col += uSunColor * (pow(sd, 900.0)*9.0 + pow(sd, 40.0)*0.55 + pow(sd, 5.0)*0.22) * uSunVis;
 
+  // moon disc
+  if(uNight > 0.05){
+    float md = dot(d, uSunDir);
+    float disc = smoothstep(0.99935, 0.99965, md);
+    float maria = 0.8 + 0.2*noise(d.xz*60.0 + d.y*40.0);
+    col = mix(col, vec3(0.92,0.95,1.05)*1.5*maria, disc*uNight);
+  }
+
   // clouds
   if(h > 0.01){
     vec2 uv = d.xz / (h + 0.16) * 0.8 + vec2(uTime*0.012, uTime*0.004);
@@ -122,6 +130,7 @@ export interface TOD {
   night: number;
   cloud: THREE.Color;
   exposure: number;
+  elev: number; // sun / moon elevation (0..1)
 }
 
 const c = (h: number) => new THREE.Color(h);
@@ -131,19 +140,19 @@ const KEYS: TOD[] = [
   {
     top: c(0x2f56b0), mid: c(0xff8f68), hor: c(0xffc58a), sun: c(0xffb06a), sunInt: 3.4,
     fill: c(0x9db8ff), fillInt: 0.7, hemiSky: c(0xa6c0ff), hemiGround: c(0x7a5642), hemiInt: 0.75,
-    env: 0.95, night: 0, cloud: c(0xffd1b0), exposure: 1.0,
+    env: 0.95, night: 0, cloud: c(0xffd1b0), exposure: 1.0, elev: 0.14,
   },
   // 1: neon night
   {
     top: c(0x04061a), mid: c(0x1b1d52), hor: c(0x6a3f86), sun: c(0x8ea8ff), sunInt: 0.85,
     fill: c(0x5b6cff), fillInt: 0.5, hemiSky: c(0x5568d0), hemiGround: c(0x1c1530), hemiInt: 0.55,
-    env: 0.32, night: 1, cloud: c(0x4a4a8a), exposure: 1.15,
+    env: 0.32, night: 1, cloud: c(0x4a4a8a), exposure: 1.15, elev: 0.5,
   },
   // 2: bright day
   {
     top: c(0x2a78dc), mid: c(0x7db8f2), hor: c(0xdcefff), sun: c(0xfff0d2), sunInt: 3.8,
     fill: c(0xbcd8ff), fillInt: 0.85, hemiSky: c(0xc4dcff), hemiGround: c(0x86735f), hemiInt: 0.95,
-    env: 1.05, night: 0, cloud: c(0xffffff), exposure: 0.95,
+    env: 1.05, night: 0, cloud: c(0xffffff), exposure: 0.95, elev: 0.82,
   },
 ];
 
@@ -151,7 +160,7 @@ export function makeTOD(): TOD {
   return {
     top: new THREE.Color(), mid: new THREE.Color(), hor: new THREE.Color(), sun: new THREE.Color(), sunInt: 1,
     fill: new THREE.Color(), fillInt: 1, hemiSky: new THREE.Color(), hemiGround: new THREE.Color(), hemiInt: 1,
-    env: 1, night: 0, cloud: new THREE.Color(), exposure: 1,
+    env: 1, night: 0, cloud: new THREE.Color(), exposure: 1, elev: 0.3,
   };
 }
 
@@ -182,6 +191,7 @@ export function sampleTOD(cyc: number, out: TOD) {
   out.env = A.env + (B.env - A.env) * f;
   out.night = A.night + (B.night - A.night) * f;
   out.exposure = A.exposure + (B.exposure - A.exposure) * f;
+  out.elev = A.elev + (B.elev - A.elev) * f;
 }
 
 // ---------------------------------------------------------------------------

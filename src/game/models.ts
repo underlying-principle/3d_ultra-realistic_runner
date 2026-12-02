@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import * as TX from "./textures";
+import { addAccessories, type SkinDef } from "./characters";
+import { makeHoverboard, makeParachute } from "./props";
 
 export const LANE_W = 2.6;
 export const CHUNK_LEN = 40;
@@ -12,36 +14,7 @@ export const CAR_LEN = 10;
 // ============================================================================
 // Runner (procedural articulated character)
 // ============================================================================
-export interface SkinDef {
-  name: string;
-  price: number;
-  hoodie: number;
-  pants: number;
-  skin: number;
-  cap: number;
-  shoes: number;
-  accent: number;
-  pack: number;
-}
-
-export const SKINS: SkinDef[] = [
-  { name: "KAI", price: 0, hoodie: 0xff5a36, pants: 0x26324a, skin: 0xc98f62, cap: 0x1b1f2a, shoes: 0xf4f4f4, accent: 0x35e0ff, pack: 0x35e0ff },
-  { name: "MIRA", price: 250, hoodie: 0x7a3cff, pants: 0x1d1d26, skin: 0x8d5a3c, cap: 0xff6fb1, shoes: 0xffd23b, accent: 0xff6fb1, pack: 0xff6fb1 },
-  { name: "ZED", price: 600, hoodie: 0x22b866, pants: 0x3b3f48, skin: 0xf0c8a0, cap: 0xffd23b, shoes: 0xff3b4a, accent: 0xffd23b, pack: 0x2b2f38 },
-  { name: "NOVA", price: 1200, hoodie: 0xf4c430, pants: 0x101014, skin: 0x5a3a28, cap: 0xf4f4f4, shoes: 0x35e0ff, accent: 0x111111, pack: 0x1a1a22 },
-];
-
-export const GUARD_SKIN: SkinDef = {
-  name: "GUARD",
-  price: 0,
-  hoodie: 0x1c2b4d,
-  pants: 0x151c30,
-  skin: 0xd9a77c,
-  cap: 0x1c2b4d,
-  shoes: 0x111111,
-  accent: 0xd7ff3b,
-  pack: 0xd7ff3b,
-};
+export { SKINS, GUARD_SKIN, type SkinDef } from "./characters";
 
 export interface Runner {
   root: THREE.Group;
@@ -60,6 +33,9 @@ export interface Runner {
   jet: THREE.Group;
   flames: THREE.Mesh[];
   parts: THREE.Mesh[];
+  flutter: THREE.Object3D[];
+  board: THREE.Group;
+  chute: THREE.Group;
 }
 
 let clothTex: THREE.Texture | null = null;
@@ -152,13 +128,16 @@ export function buildRunner(def: SkinDef): Runner {
   logo.position.set(0, 0.085, -0.15);
   logo.rotation.x = -0.35;
   head.add(logo);
+  const eyeList: THREE.Object3D[] = [];
   for (const s of [-1, 1]) {
     const eye = reg(new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff })));
     eye.position.set(s * 0.05, -0.005, -0.127);
     head.add(eye);
+    eyeList.push(eye);
     const pupil = reg(new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 6), new THREE.MeshBasicMaterial({ color: 0x111111 })));
     pupil.position.set(s * 0.05, -0.005, -0.145);
     head.add(pupil);
+    eyeList.push(pupil);
     const ear = reg(new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), skin));
     ear.position.set(s * 0.138, -0.005, 0.01);
     ear.scale.set(0.5, 1, 0.8);
@@ -269,6 +248,46 @@ export function buildRunner(def: SkinDef): Runner {
     flames.push(core);
   }
 
+  // ---- outfit accessories, vehicles, material styles
+  const flutter: THREE.Object3D[] = [];
+  addAccessories(def, {
+    head,
+    rig,
+    skull,
+    hidden: [cap, brim, logo],
+    eyes: eyeList,
+    accent,
+    hoodie,
+    capMat,
+    clothFn: cloth,
+    reg,
+    flutter,
+  });
+  if (def.metal) {
+    for (const m of [hoodie, pants, pack]) {
+      m.metalness = 0.85;
+      m.roughness = 0.3;
+      m.bumpScale = 0;
+    }
+  }
+  if (def.ghost) {
+    for (const p of parts) {
+      const mats = Array.isArray(p.material) ? p.material : [p.material];
+      for (const m of mats) {
+        const mm = m as THREE.MeshStandardMaterial;
+        if (!mm.isMeshStandardMaterial) continue;
+        mm.transparent = true;
+        mm.opacity = 0.72;
+        mm.emissive.copy(mm.color).multiplyScalar(0.55);
+        mm.emissiveIntensity = 0.9;
+      }
+    }
+  }
+  const board = makeHoverboard();
+  root.add(board);
+  const chute = makeParachute();
+  root.add(chute);
+
   return {
     root,
     pivot,
@@ -286,10 +305,13 @@ export function buildRunner(def: SkinDef): Runner {
     jet,
     flames,
     parts,
+    flutter,
+    board,
+    chute,
   };
 }
 
-export type PoseMode = "run" | "idle" | "jump" | "roll" | "stumble" | "fall" | "fly";
+export type PoseMode = "run" | "idle" | "jump" | "roll" | "stumble" | "fall" | "fly" | "surf" | "dive" | "chute" | "showcase";
 
 export interface Pose {
   mode: PoseMode;
@@ -298,6 +320,7 @@ export interface Pose {
   prog: number; // roll progress / fall progress 0..1
   tilt: number; // lane change tilt -1..1
   vy: number;
+  speed?: number;
 }
 
 export function poseRunner(r: Runner, p: Pose) {
@@ -399,6 +422,50 @@ export function poseRunner(r: Runner, p: Pose) {
       r.head.rotation.x = 0.4;
       break;
     }
+    case "surf": {
+      const sw = Math.sin(p.t * 3.1) * 0.05;
+      set(-0.5 + sw, -0.3 - sw, 0.5, 0.5, -0.55, -0.15, -0.8, -0.55);
+      r.armL.rotation.z = 0.95;
+      r.armR.rotation.z = -0.95;
+      r.rig.rotation.x = -0.25;
+      r.rig.rotation.z = -p.tilt * 0.35;
+      r.pivot.rotation.z = p.tilt * 0.12;
+      r.head.rotation.x = 0.2;
+      r.rig.position.y = -0.7 - 0.12;
+      break;
+    }
+    case "dive": {
+      const fl = Math.sin(p.t * 24) * 0.05;
+      r.pivot.rotation.x = -1.42 + p.tilt * 0.0;
+      set(-0.2, -0.2, 0.15, 0.15, 0.25 + fl, 0.1 - fl, -0.25, -0.2);
+      r.armL.rotation.z = 1.25 + fl * 2;
+      r.armR.rotation.z = -1.25 - fl * 2;
+      r.legL.rotation.z = 0.28;
+      r.legR.rotation.z = -0.28;
+      r.head.rotation.x = -0.9;
+      r.rig.rotation.z = -p.tilt * 0.4;
+      break;
+    }
+    case "chute": {
+      const sw = Math.sin(p.t * 2.4);
+      set(-2.85, -2.85, 0.1, 0.1, 0.35 + sw * 0.12, -0.1 - sw * 0.12, -0.45, -0.25);
+      r.armL.rotation.z = 0.28;
+      r.armR.rotation.z = -0.28;
+      r.rig.rotation.z = -p.tilt * 0.3 + sw * 0.04;
+      r.head.rotation.x = -0.15;
+      break;
+    }
+    case "showcase": {
+      const b = Math.sin(p.t * 2.2);
+      const wave = Math.sin(p.t * 7);
+      set(0.12 + b * 0.04, -2.55 + wave * 0.12, 0.35, 0.35 + Math.max(0, wave) * 0.25, 0.04, -0.04, -0.06, -0.12);
+      r.armL.rotation.z = 0.12;
+      r.armR.rotation.z = -0.35;
+      r.torso.scale.y = 1 + b * 0.012;
+      r.head.rotation.y = Math.sin(p.t * 0.8) * 0.15;
+      r.rig.position.y = -0.7 + b * 0.006;
+      break;
+    }
     case "fly": {
       const fl = Math.sin(p.t * 14) * 0.06;
       set(-0.4, -0.4, 0.2, 0.2, -0.25 + fl, -0.4 - fl, -0.25, -0.15);
@@ -410,6 +477,15 @@ export function poseRunner(r: Runner, p: Pose) {
       r.rig.position.y = -0.7 + 0.1;
       break;
     }
+  }
+
+  // cloth / plume flutter
+  if (r.flutter.length) {
+    const sp = Math.min(1, (p.speed ?? 0) / 30);
+    const fly = p.mode === "fly" || p.mode === "dive" ? 0.7 : 0;
+    r.flutter.forEach((o, i) => {
+      o.rotation.x = 0.12 + sp * 0.55 + fly + Math.sin(p.t * (8 + i * 1.7) + i) * (0.05 + sp * 0.12);
+    });
   }
 
   // flames flicker

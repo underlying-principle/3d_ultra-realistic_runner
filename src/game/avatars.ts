@@ -44,7 +44,12 @@ export interface AvatarRig {
   model: THREE.Group;
   bones: Record<string, THREE.Bone | undefined>;
   rest: Record<string, THREE.Quaternion>;
+  /** rotates the bone's rest direction onto "hanging straight down" */
   armNeutral: { L: THREE.Quaternion; R: THREE.Quaternion };
+  /** inverse of armNeutral — converts a proxy rotation into a rig-space delta */
+  armNeutralInv: { L: THREE.Quaternion; R: THREE.Quaternion };
+  /** forearm rest direction in the rig frame (used for the elbow hinge axis) */
+  armDir: { L: THREE.Vector3; R: THREE.Vector3 };
 }
 
 const BONE_NAMES = [

@@ -1332,3 +1332,7 @@ export class Assets {
     return g;
   }
 }
+
+// TEMP DEBUG HOOK (removed after verification): lets the headless harness pose
+// the avatar directly and read the resulting bone orientations.
+(globalThis as unknown as Record<string, unknown>).__rrDrive = driveAvatar;

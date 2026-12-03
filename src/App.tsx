@@ -179,7 +179,7 @@ export default function App() {
         return;
       }
       gameRef.current = game;
-      (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave };
+      (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
       setReady(true);
       await initPlatform();
       const merged = await loadRemoteSave(saveRef.current);

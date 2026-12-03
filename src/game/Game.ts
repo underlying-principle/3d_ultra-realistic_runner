@@ -1539,6 +1539,16 @@ export class Game {
     this.pickups.push({ kind, mesh, lane, y: 1.2, z });
   }
 
+  /**
+   * Empty track between one row's end and the next row's start.
+   * Scales with speed so reaction time stays roughly constant; the 0.28·d term
+   * tightens it as the run goes on. Kept as a method so density tooling can
+   * measure the real spacing instead of re-deriving the formula and drifting.
+   */
+  private rowGap(speed: number, d: number): number {
+    return 5 + Math.max(speed, 22) * (0.72 - 0.25 * d);
+  }
+
   private spawnRow(z0: number): number {
     const d = clamp(this.distance / 5000, 0, 1);
     this.rows++;
@@ -1567,14 +1577,14 @@ export class Game {
       coins: 1.2 - d * 0.5,
       low: 1.5,
       over: 1.3,
-      train: 4.6 + d,
+      train: 10 + d * 2,
       trainwall: d > 0.02 ? 1.9 + d : 0.5,
-      convoy: 1.6 + d,
+      convoy: 4.2 + d * 1.2,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 3.2 + d * 1.6,
-      express: d > 0.01 ? 1.7 + d * 1.2 : 0,
-      crawler: 2.0,
+      oncoming: 14 + d * 4.5,
+      express: d > 0.01 ? 9.5 + d * 3 : 0,
+      crawler: 11,
       barrels: d > 0.01 ? 1.1 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
@@ -2251,7 +2261,7 @@ export class Game {
     // spawn
     while (this.cursor > SPAWN_Z) {
       const d = clamp(this.distance / 5000, 0, 1);
-      const gap = this.tut ? 14 : 8 + Math.max(speed, 22) * (0.95 - 0.3 * d);
+      const gap = this.tut ? 14 : this.rowGap(speed, d);
       const z0 = this.cursor - gap;
       const len = this.tut ? this.spawnTutorialRow(z0) : this.spawnRow(z0);
       this.cursor = z0 - len;

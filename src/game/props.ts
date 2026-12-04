@@ -175,6 +175,7 @@ export class Props {
       x2: 0xffd23b,
       boots: 0x35e0ff,
       hover: 0x35e0ff,
+      shield: 0x35c8ff,
       chute: 0xff5a5a,
       dive: 0x7fd8ff,
       drill: 0xffb52b,

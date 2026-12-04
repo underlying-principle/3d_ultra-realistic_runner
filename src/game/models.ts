@@ -88,14 +88,20 @@ function buildProceduralRunner(def: SkinDef): Runner {
 
   // pelvis
   const pelvis = reg(new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 14), pants));
-  pelvis.scale.set(1.15, 0.8, 0.9);
+  {
+    const shp = def.body ?? {};
+    pelvis.scale.set(1.15 * (shp.hips ?? 1), 0.8, 0.9 * (1 + ((shp.waist ?? 1) - 1) * 0.5));
+  }
   pelvis.position.y = 0.93;
   pelvis.castShadow = true;
   rig.add(pelvis);
 
   // torso
   const torso = reg(new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.26, 8, 16), hoodie));
-  torso.scale.set(1.18, 1, 0.78);
+  {
+    const shp = def.body ?? {};
+    torso.scale.set(1.18 * (shp.chest ?? 1), 1, 0.78 * (shp.waist ?? 1));
+  }
   torso.position.y = 1.2;
   torso.castShadow = true;
   rig.add(torso);

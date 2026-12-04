@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import type { Mods } from "./mods";
 import type { AvatarKind } from "./avatars";
 
-export type Hat = "cap" | "beanie" | "astro" | "mohawk" | "headband" | "crown" | "catears" | "knight" | "pharaoh" | "robot" | "goggles" | "ninja" | "hood";
+export type Hat = "cap" | "beanie" | "astro" | "mohawk" | "headband" | "crown" | "catears" | "knight" | "pharaoh" | "robot" | "goggles" | "ninja" | "hood" | "afro" | "bun";
 export type Extra = "cape" | "scarf" | "tail" | "spikes" | "shoulders" | "pauldrons" | "collar" | "antenna" | "dinoback" | "visor";
 
 export interface SkinDef {
@@ -21,11 +21,23 @@ export interface SkinDef {
   extras?: Extra[];
   model?: AvatarKind;
   /** per-runner body proportions (all multipliers, 1 = model default) */
-  body?: { h: number; spine: number; head: number; legs: number; arms: number };
+  body?: BodyDef;
   ghost?: boolean;
   metal?: boolean;
   perk: string;
   mods: Partial<Mods>;
+}
+
+export interface BodyDef {
+  h: number;
+  spine: number;
+  head: number;
+  legs: number;
+  arms: number;
+  /** silhouette widths: waist / pelvis / chest-shoulder girth (1 = model default) */
+  waist?: number;
+  hips?: number;
+  chest?: number;
 }
 
 export const SKINS: SkinDef[] = [
@@ -42,6 +54,12 @@ export const SKINS: SkinDef[] = [
   { name: "RIOT", body: { h: 1.02, spine: 0.95, head: 1.0, legs: 1.06, arms: 1.1 }, model: "male", title: "Punk Rocker", price: 4200, hoodie: 0x1a1a1f, pants: 0x4a1a1a, skin: 0xcf9a72, cap: 0x1a1a1f, shoes: 0xe8e8e8, accent: 0xb6ff2a, pack: 0x2b2b30, hat: "mohawk", extras: ["shoulders"], perk: "x2 multiplier lasts 50% longer", mods: { x2: 1.5, score: 1.1 } },
   { name: "RA", body: { h: 0.98, spine: 1.15, head: 1.04, legs: 0.94, arms: 0.98 }, model: "male", title: "Pharaoh", price: 5000, hoodie: 0xf1e3b8, pants: 0xe9d6a0, skin: 0x9a643f, cap: 0xffc933, shoes: 0xc99a2e, accent: 0x1fb6d4, pack: 0xc99a2e, hat: "pharaoh", extras: ["collar", "cape"], perk: "Coins +25% · Drill lasts 40% longer", mods: { coin: 1.25, drill: 1.4 } },
   { name: "SPECTRE", body: { h: 1.08, spine: 0.88, head: 1.0, legs: 1.14, arms: 1.15 }, model: "female", title: "Rift Ghost", price: 6500, hoodie: 0x5ad7ff, pants: 0x2f7fb0, skin: 0xa9ecff, cap: 0x5ad7ff, shoes: 0xbff3ff, accent: 0xffffff, pack: 0x7fe3ff, hat: "hood", ghost: true, perk: "1 free revive per run · Rift +50%", mods: { revive: 1, rift: 1.5 } },
+  // --- diverse cast: different builds, ages and origins on the same three rigs ---
+  { name: "KOJO", body: { h: 1.06, spine: 1.02, head: 0.98, legs: 1.05, arms: 1.08, waist: 1.05, hips: 0.95, chest: 1.22 }, model: "male", title: "Track Star", price: 3300, hoodie: 0x1e7a4a, pants: 0x14202e, skin: 0x5a3a26, cap: 0x120c08, shoes: 0xffd23b, accent: 0xffd23b, pack: 0x1e7a4a, hat: "afro", perk: "Flow builds 15% faster · jumps 6% higher", mods: { flow: 1.15, jump: 1.06 } },
+  { name: "GISELLE", body: { h: 0.99, spine: 0.98, head: 1.0, legs: 1.07, arms: 0.94, waist: 1.1, hips: 1.3, chest: 1.12 }, model: "female", title: "Snow Dancer", price: 3800, hoodie: 0xe8ecf4, pants: 0x2a3140, skin: 0xf2cfae, cap: 0xd8487c, shoes: 0xe8ecf4, accent: 0xd8487c, pack: 0xd8487c, hat: "beanie", perk: "Sneakers last 20% longer · coins +8%", mods: { boots: 1.2, coin: 1.08 } },
+  { name: "ROSE", body: { h: 0.85, spine: 1.0, head: 1.1, legs: 0.95, arms: 0.96, waist: 1.16, hips: 1.12 }, model: "female", title: "Grandmaster", price: 4400, hoodie: 0x7a4a9e, pants: 0x33284a, skin: 0xeec4a0, cap: 0xd9d9e0, shoes: 0x4a3a5a, accent: 0xffd23b, pack: 0x7a4a9e, hat: "bun", perk: "Magnets last 35% longer · +5% score", mods: { magnet: 1.35, score: 1.05 } },
+  { name: "PIP", body: { h: 0.74, spine: 0.95, head: 1.5, legs: 1.02, arms: 0.98, waist: 0.86 }, model: "male", title: "Kid Prodigy", price: 5200, hoodie: 0x2a9df4, pants: 0x1a2434, skin: 0xe8b48c, cap: 0xff5a36, shoes: 0x35e0ff, accent: 0xffd23b, pack: 0x2a9df4, perk: "Luckiest runner: pickups +35%", mods: { luck: 1.35 } },
+  { name: "BRUNO", body: { h: 0.97, spine: 1.0, head: 1.0, legs: 0.94, arms: 1.06, waist: 1.5, hips: 1.22, chest: 1.14 }, model: "male", title: "Freight Tank", price: 5800, hoodie: 0xd85a20, pants: 0x2b2f38, skin: 0xd9a06c, cap: 0x2b2f38, shoes: 0x1a1a1a, accent: 0xffd23b, pack: 0xd85a20, hat: "beanie", perk: "Starts with a shield · underground +20%", mods: { shield: 1, drill: 1.2 } },
 ];
 
 export const GUARD_SKIN: SkinDef = {
@@ -108,6 +126,30 @@ export function addAccessories(def: SkinDef, k: AccessoryCtx) {
     }
     case "beanie": {
       add(head, new THREE.SphereGeometry(0.155, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55), k.capMat, 0, 0.02, 0);
+      break;
+    }
+    case "afro": {
+      // chunky natural hair: overlapping puffs crowning the head
+      const hair = std(def.cap, 0.88, 0);
+      for (const [x, y, z, s] of [
+        [0, 0.17, 0.03, 1.0],
+        [-0.1, 0.11, 0.07, 0.75],
+        [0.1, 0.11, 0.07, 0.75],
+        [-0.09, 0.14, -0.09, 0.7],
+        [0.09, 0.14, -0.09, 0.7],
+        [0, 0.08, 0.14, 0.55],
+      ] as number[][]) {
+        add(head, new THREE.SphereGeometry(0.12, 12, 10), hair, x, y, z).scale.setScalar(s);
+      }
+      break;
+    }
+    case "bun": {
+      // senior look: hair knot at the crown, held by a thin band
+      const hair = std(def.cap, 0.88, 0);
+      add(head, new THREE.SphereGeometry(0.085, 14, 12), hair, 0, 0.14, 0.09);
+      add(head, new THREE.SphereGeometry(0.15, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.42), hair, 0, 0.03, 0);
+      const band = add(head, new THREE.TorusGeometry(0.15, 0.016, 8, 26), k.accent, 0, 0.05, 0);
+      band.rotation.x = Math.PI / 2;
       break;
     }
     case "astro": {

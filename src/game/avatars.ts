@@ -46,10 +46,6 @@ export interface AvatarRig {
   rest: Record<string, THREE.Quaternion>;
   /** rotates the bone's rest direction onto "hanging straight down" */
   armNeutral: { L: THREE.Quaternion; R: THREE.Quaternion };
-  /** inverse of armNeutral — converts a proxy rotation into a rig-space delta */
-  armNeutralInv: { L: THREE.Quaternion; R: THREE.Quaternion };
-  /** forearm rest direction in the rig frame (used for the elbow hinge axis) */
-  armDir: { L: THREE.Vector3; R: THREE.Vector3 };
 }
 
 const BONE_NAMES = [
@@ -194,7 +190,7 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const hat = def.hat ?? "cap";
   styleMaterials(kind, def, inst, hat !== "cap");
 
-  // ---- per-runner body type (uniform bone scales only, so skinning + pose axes stay valid)
+  // ---- per-runner body type (bone scales only, so skinning + pose axes stay valid)
   const body = def.body ?? { h: 1, spine: 1, head: 1, legs: 1, arms: 1 };
   {
     const bn = (n: string) => {
@@ -211,6 +207,25 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
       sc(nm + "Arm", body.arms / body.spine);
       sc(nm + "UpLeg", body.legs);
       sc(nm + "Foot", 1 / body.legs);
+    }
+    // silhouette widths (x/z only): waist, pelvis, chest & shoulder girth.
+    // children inherit a joint's width, so each shaped joint's kids are compensated back.
+    const setXZ = (n: string, w: number) => {
+      const b = bn(n);
+      if (!b) return;
+      b.scale.x *= w;
+      b.scale.z *= 1 + (w - 1) * 0.6;
+    };
+    if (body.hips && body.hips !== 1) setXZ("Hips", body.hips);
+    if (body.waist && body.waist !== 1) {
+      setXZ("Spine", body.waist);
+      setXZ("Spine1", 1 / body.waist);
+    }
+    if (body.chest && body.chest !== 1) {
+      setXZ("Spine2", body.chest);
+      setXZ("Neck", 1 / body.chest);
+      setXZ("LeftArm", 1 / body.chest);
+      setXZ("RightArm", 1 / body.chest);
     }
   }
 

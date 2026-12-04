@@ -157,8 +157,8 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
         </div>
       )}
 
-      {/* hoverboard button */}
-      {!hoverOn && playing && hud.dive <= 0 && hud.jet <= 0 && (
+      {/* hoverboard button — works on the ground and while sky-flying */}
+      {!hoverOn && playing && hud.jet <= 0 && (
         <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
           <button onClick={onHover} className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
             🛹

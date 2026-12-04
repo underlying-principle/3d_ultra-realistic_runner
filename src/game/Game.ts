@@ -122,6 +122,11 @@ const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; de
 
 const NUM_CHUNKS = 7;
 const SPAWN_Z = -215;
+/** how far behind the player obstacles may exist before being pooled again.
+ *  Moving trains spawn deep ahead (scaled by their speed) and fast rows chain
+ *  beyond the spawn line, so this must be generous or content dies unseen. */
+const CULL_STATIC = SPAWN_Z - 200;
+const CULL_MOVER = SPAWN_Z - 520;
 const BASE_SPEED = 11;
 const MAX_SPEED = 38;
 const REWIND_T = 1.5;
@@ -129,17 +134,25 @@ const REWIND_V = 100;
 const POOL_MIN = 4;
 const POOL_MAX = 9;
 const TAU = Math.PI * 2;
-const MAX_COINS = 460;
+const MAX_COINS = 600;
 const DIVE_SPEED = 30;
 const T_UP = 0.8;
-const T_DIVE = 4.8;
+/** soaring phase of the sky flight (5x the original 4.8s) */
+const T_DIVE = 24;
+/** how many seconds of dive path is kept populated ahead of the flyer */
+const DIVE_AHEAD = 7;
 const DIVE_ALT = 62;
 const CHUTE_ALT = 14;
 const CHUTE_FALL = 4;
 const PORTAL_EVERY = 1250;
+/** guaranteed power-up spacing (metres, before luck) */
+const PICKUP_EVERY = 250;
 
 type PK = "magnet" | "jet" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "rift";
 const POWER_TIME: Record<PK, number> = { magnet: 10, jet: 7, x2: 12, boots: 10, hover: BOARD_TIME, chute: 9, dive: T_UP + T_DIVE, drill: 12, rift: 18 };
+
+/** pickup tokens that make sense to catch while soaring */
+const AIR_PICKUPS: PickupKind[] = ["magnet", "x2", "boots", "hover", "shield"];
 
 const laneX = (l: number) => (l - 1) * LANE_W;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -187,6 +200,7 @@ interface Pickup {
   kind: PickupKind;
   mesh: THREE.Group;
   lane: number;
+  x: number;
   y: number;
   z: number;
 }
@@ -292,7 +306,10 @@ export class Game {
   private zoneId = "city";
   private menuZone = "city";
   private lastPortalDist = 0;
+  private lastPickupDist = 0;
   private riftCoins = 0;
+  private diveLaid = 0;
+  private diveIdx = 0;
   private tunnelEnd = 0;
   private tunnelK = 0;
   private inTunnel = false;
@@ -884,7 +901,8 @@ export class Game {
   }
 
   tryHover() {
-    if (this.state !== "playing" || this.power.hover > 0 || this.power.jet > 0 || this.skyMode > 0) return;
+    // allowed even while sky-flying: grab a board mid-air and ride it after landing
+    if (this.state !== "playing" || this.power.hover > 0 || this.power.jet > 0) return;
     if (!this.tut && !this.events.onHoverRequest()) {
       this.toast({ text: "NO HOVERBOARDS", sub: "Grab one in the shop or find a token!", color: "#ff7a7a" });
       return;
@@ -1013,6 +1031,7 @@ export class Game {
     this.lastZone = "city";
     this.zoneId = "city";
     this.lastPortalDist = 200;
+    this.lastPickupDist = 0;
     this.riftCoins = 0;
     this.tunnelEnd = 0;
     this.tunnelK = 0;
@@ -1519,16 +1538,17 @@ export class Game {
     if (Math.random() > chance * this.mods.luck) return;
     const special = !this.forced && !this.inTunnelAhead() && this.power.jet <= 0;
     const w: Array<[PickupKind, number]> = [
-      ["magnet", 0.14],
-      ["x2", 0.14],
+      ["magnet", 0.13],
+      ["x2", 0.13],
       ["boots", 0.11],
-      ["jetpack", 0.11],
-      ["hover", 0.08],
-      ["chute", 0.07],
-      ["box", 0.11],
-      ["key", 0.05],
-      ["dive", special ? 0.06 : 0],
-      ["drill", special ? 0.06 : 0],
+      ["jetpack", 0.1],
+      ["hover", 0.09],
+      ["shield", 0.1],
+      ["chute", 0.06],
+      ["box", 0.1],
+      ["key", 0.08],
+      ["dive", special ? 0.05 : 0],
+      ["drill", special ? 0.05 : 0],
     ];
     let tot = 0;
     for (const [, v] of w) tot += v;
@@ -1544,17 +1564,17 @@ export class Game {
     const mesh = this.props.makePickup(kind);
     mesh.position.set(laneX(lane), 1.2, z);
     this.scene.add(mesh);
-    this.pickups.push({ kind, mesh, lane, y: 1.2, z });
+    this.pickups.push({ kind, mesh, lane, x: laneX(lane), y: 1.2, z });
   }
 
   /**
    * Empty track between one row's end and the next row's start.
-   * Scales with speed so reaction time stays roughly constant; the 0.28·d term
+   * Scales with speed so reaction time stays roughly constant; the 0.2·d term
    * tightens it as the run goes on. Kept as a method so density tooling can
    * measure the real spacing instead of re-deriving the formula and drifting.
    */
   private rowGap(speed: number, d: number): number {
-    return 5 + Math.max(speed, 22) * (0.72 - 0.25 * d);
+    return 4.5 + Math.max(speed, 20) * (0.58 - 0.18 * d);
   }
 
   private spawnRow(z0: number): number {
@@ -1582,20 +1602,21 @@ export class Game {
     }
 
     const W: Record<string, number> = {
-      coins: 1.2 - d * 0.5,
+      coins: 1.0 - d * 0.3,
       low: 1.5,
       over: 1.3,
-      train: 5 + d * 2,
+      train: 6 + d * 2,
       trainwall: d > 0.02 ? 1.9 + d : 0.5,
-      convoy: 4.2 + d * 1.2,
+      convoy: 4.8 + d * 1.4,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 20 + d * 5,
-      express: d > 0.01 ? 14 + d * 4 : 0,
+      oncoming: 22 + d * 5,
+      express: d > 0.01 ? 16 + d * 4 : 0,
       crawler: 13,
       traffic: 18 + d * 4,
       switcher: d > 0.02 ? 7 + d * 3 : 0,
       avalanche: d > 0.04 ? 4 : 0,
+      skyfall: d > 0.02 ? 2.2 + d * 1.2 : 0.8,
       pole: d > 0.05 ? 3.5 : 0,
       crumble: d > 0.03 ? 3.5 : 0,
       barrels: d > 0.01 ? 1.1 : 0,
@@ -1619,6 +1640,7 @@ export class Game {
       W.swing = 0;
       W.tunnel = 0;
       W.drop = 0;
+      W.skyfall = 0;
       W.train *= 1.4;
       W.oncoming *= 1.6;
       W.trainwall *= 0.5;
@@ -1636,6 +1658,7 @@ export class Game {
       W.oncoming = 0;
       W.block *= 1.4;
       W.drop = 0;
+      W.skyfall = 0;
       W.express = 0;
       W.crawler = 0;
       W.gate = 0;
@@ -1653,6 +1676,7 @@ export class Game {
       W.swing = 0;
       W.express = 0;
       W.crawler = 0;
+      W.skyfall *= 0.6;
     }
     if (mine || rift) {
       W.switcher = 0;
@@ -1704,6 +1728,8 @@ export class Game {
         return this.rowSwitcher(z0);
       case "avalanche":
         return this.rowAvalanche(z0, d);
+      case "skyfall":
+        return this.rowSkyFall(z0, d);
       case "pole":
         return this.rowPole(z0);
       case "crumble":
@@ -1813,6 +1839,75 @@ export class Game {
     this.coinLine(free, z0, z0 - span - 8, 0.9, 2.1);
     this.safe = free;
     return span + 8;
+  }
+
+  /** fills the band between two rows so runs never read as empty: coin trail + a lone jumpable hazard */
+  private fillGap(from: number, span: number, d: number) {
+    if (span < 9) return;
+    this.coinLine(this.safe, from - 2, from - span + 1.5, 0.9, 2.2);
+    if (span > 13 && d > 0.1 && !this.inTunnelAhead() && Math.random() < 0.42) {
+      const l = (this.safe + 1 + rnd(2)) % 3;
+      if (Math.random() < 0.65) this.addLow(l, from - span * 0.55);
+      else this.addOver(l, from - span * 0.55);
+    }
+  }
+
+  /**
+   * Bombardment from the sky: boulders, cargo containers and even train cars
+   * crash down onto telegraphed spots. At most two lanes are hammered so a
+   * dodge always exists; every drop is marked with a pulsing warning decal.
+   */
+  private rowSkyFall(z0: number, d: number) {
+    const twoLanes = Math.random() < 0.4 + d * 0.3;
+    const hit = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, twoLanes ? 2 : 1);
+    const free = [0, 1, 2].filter((l) => !hit.includes(l));
+    const n = 2 + rnd(1 + Math.round(d * 2));
+    let span = 0;
+    for (let i = 0; i < n; i++) {
+      const lane = pick(hit);
+      const z = z0 - 2 - i * (12 + rnd(8));
+      const r = Math.random();
+      let o: Obstacle;
+      if (r < 0.42) o = this.addBlock(lane, z, 3); // granite boulder
+      else if (r < 0.78) o = this.addBlock(lane, z, rnd(3)); // cargo container
+      else {
+        this.addTrain(lane, z, 1, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.5);
+        o = this.lastOb();
+        this.attachWarn(o, o.len);
+      }
+      o.drop = { state: 0, y: 26 + Math.random() * 10, vy: 0 };
+      o.mesh.visible = false;
+      const m = this.part(o, "mark");
+      if (m) m.visible = true;
+      span = Math.max(span, z0 - z + 7);
+    }
+    const cl = free.length ? free[rnd(free.length)] : rnd(3);
+    this.coinLine(cl, z0 - 1, z0 - span, 0.9, 2.1);
+    this.safe = cl;
+    if (Math.random() < 0.4) this.maybePickup(cl, z0 - span * 0.55, 0.55);
+    return span + 5;
+  }
+
+  /** warning decal under an obstacle that is about to fall; pooled meshes keep it and `acquire` hides it */
+  private attachWarn(o: Obstacle, len: number) {
+    if (o.mesh.getObjectByName("mark")) return;
+    const mark = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.5, len + 0.8),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.2, 0.2), transparent: true, opacity: 0.4, depthWrite: false, toneMapped: false })
+    );
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.y = 0.34;
+    mark.name = "mark";
+    o.mesh.add(mark);
+  }
+
+  /** floating pickup token at an arbitrary air position (dive paths, jetpack lanes) */
+  private airPickupAt(x: number, y: number, z: number) {
+    const kind = pick(AIR_PICKUPS);
+    const mesh = this.props.makePickup(kind);
+    mesh.position.set(x, y, z);
+    this.scene.add(mesh);
+    this.pickups.push({ kind, mesh, lane: 1, x, y, z });
   }
 
   /** a trackside pylon creaks, tips over and lies across all three lanes: jump it */
@@ -2250,6 +2345,11 @@ export class Game {
       const lane = 1 + Math.round(Math.sin(i * 0.45 + this.rows) * 1.0);
       this.addCoin(laneX(clamp(lane, 0, 2)), 6.2 + Math.sin(i * 0.7) * 0.3, z0 - i * 2);
     }
+    // power tokens float in the flight lanes too
+    if (Math.random() < 0.65) {
+      const lane = clamp(1 + Math.round(Math.sin(9 * 0.45 + this.rows)), 0, 2);
+      this.airPickupAt(laneX(lane), 6.2, z0 - 18);
+    }
     return n * 2 + 6;
   }
 
@@ -2269,21 +2369,29 @@ export class Game {
     return CHUTE_ALT - CHUTE_FALL * (t - T_UP - T_DIVE);
   }
 
-  private spawnDiveCoins() {
-    let i = 0;
-    for (let t = 1.5; t < T_UP + T_DIVE + CHUTE_ALT / CHUTE_FALL - 0.4; t += 0.4) {
-      const lane = clamp(1 + Math.round(Math.sin(i * 0.6) * 1.0), 0, 2);
+  /**
+   * Lays dive coins for the path window (fromT, toT]. Called incrementally from
+   * updateSky so the whole 5x-longer flight never needs more coins alive than
+   * the pool holds: coins scroll with the world, and the path is time-based,
+   * so a window laid `t` seconds ahead stays on the flight line as it scrolls.
+   */
+  private layDiveCoins(fromT: number, toT: number) {
+    for (let t = fromT; t <= toT; t += 0.4) {
+      const lane = clamp(1 + Math.round(Math.sin(this.diveIdx * 0.6) * 1.0), 0, 2);
       const x = laneX(lane);
       const y = this.diveY(t) + 0.9;
-      const z = -DIVE_SPEED * t;
-      if (i % 4 === 0) {
+      const z = -DIVE_SPEED * (t - this.skyT);
+      if (this.diveIdx % 4 === 0) {
         for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2;
+          const a = (k / 8) * TAU;
           this.addCoin(x + Math.cos(a) * 1.0, y + Math.sin(a) * 1.0, z, true);
         }
       } else this.addCoin(x, y, z, true);
-      i++;
+      // power tokens ride the flight path too
+      if (this.diveIdx % 12 === 6 && t > 1.6) this.airPickupAt(x, this.diveY(t) + 1.5, z);
+      this.diveIdx++;
     }
+    this.diveLaid = toT;
   }
 
   // ===================================================================== gameplay update
@@ -2384,6 +2492,13 @@ export class Game {
       const d = clamp(this.distance / 5000, 0, 1);
       const gap = this.tut ? 14 : this.rowGap(speed, d);
       const z0 = this.cursor - gap;
+      // keep the band between rows alive: coins + (later on) a lone jumpable hazard
+      if (!this.tut) this.fillGap(this.cursor, gap, d);
+      // guaranteed power-up cadence so magnets / boots / keys show up on every run
+      if (!this.tut && this.distance - this.lastPickupDist > PICKUP_EVERY / this.mods.luck) {
+        this.lastPickupDist = this.distance;
+        this.maybePickup(this.safe, this.cursor - 3, 1);
+      }
       const len = this.tut ? this.spawnTutorialRow(z0) : this.spawnRow(z0);
       this.cursor = z0 - len;
     }
@@ -2541,6 +2656,9 @@ export class Game {
       p.vy = 0;
       this.power.dive = Math.max(0, T_UP + T_DIVE - t);
       this.inv = Math.max(this.inv, 0.5);
+      // keep the flight path stocked ahead of the flyer (coins, rings, power tokens)
+      const horizon = Math.min(t + DIVE_AHEAD, T_UP + T_DIVE + CHUTE_ALT / CHUTE_FALL - 0.4);
+      if (this.diveLaid < horizon) this.layDiveCoins(this.diveLaid + 0.4, horizon);
       if (t >= T_UP + T_DIVE) {
         this.skyMode = 2;
         this.power.dive = 0;
@@ -2625,7 +2743,8 @@ export class Game {
       const o = this.obstacles[i];
       o.z += dz + (dz >= 0 ? o.extra * dt : 0);
       o.mesh.position.z = o.z;
-      if (o.z - o.len / 2 > 24 || o.z + o.len / 2 < SPAWN_Z - 60) this.releaseObstacle(i);
+      const behind = o.moving ? CULL_MOVER : CULL_STATIC;
+      if (o.z - o.len / 2 > 24 || o.z + o.len / 2 < behind) this.releaseObstacle(i);
     }
     this.sparks.update(dt, dz);
     this.dust.update(dt, dz);
@@ -3047,16 +3166,18 @@ export class Game {
     this.skyMode = 1;
     this.tutAct("fly");
     this.skyT = 0;
+    this.diveLaid = 0;
+    this.diveIdx = 0;
     this.power.dive = T_UP + T_DIVE;
     this.powerMax.dive = T_UP + T_DIVE;
     p.grounded = false;
     p.rolling = 0;
     this.inv = 1.5;
-    this.spawnDiveCoins();
+    this.layDiveCoins(0.3, DIVE_AHEAD);
     audio.dive();
     this.events.onFlash("#bfe6ff");
     this.shake = Math.max(this.shake, 0.6);
-    this.toast({ text: "SKY DIVE!", sub: "Fly through the coin rings", color: "#7fd8ff", big: true });
+    this.toast({ text: "SKY FLIGHT!", sub: "Soar the sky lanes · grab power-ups up there", color: "#7fd8ff", big: true });
   }
 
   private updateDying(dt: number) {
@@ -3150,7 +3271,7 @@ export class Game {
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const pk = this.pickups[i];
       pk.z += dz;
-      pk.mesh.position.set(laneX(pk.lane), pk.y + Math.sin(this.time * 3 + i) * 0.12, pk.z);
+      pk.mesh.position.set(pk.x, pk.y + Math.sin(this.time * 3 + i) * 0.12, pk.z);
       const ring = pk.mesh.getObjectByName("ring");
       const ring2 = pk.mesh.getObjectByName("ring2");
       if (ring) ring.rotation.set(this.time * 1.5, this.time * 2.1, 0);
@@ -3160,7 +3281,7 @@ export class Game {
         this.pickups.splice(i, 1);
         continue;
       }
-      if (this.state === "playing" && Math.abs(pk.z) < 1.3 && Math.abs(laneX(pk.lane) - p.x) < 1.1 && pk.y + 0.6 > p.y && pk.y - 0.6 < p.y + 1.8) {
+      if (this.state === "playing" && Math.abs(pk.z) < 1.3 && Math.abs(pk.x - p.x) < 1.1 && pk.y + 0.6 > p.y && pk.y - 0.6 < p.y + 1.8) {
         this.activate(pk.kind);
         for (let k = 0; k < 24; k++) {
           const a = Math.random() * Math.PI * 2;
@@ -3197,6 +3318,18 @@ export class Game {
         set("boots", m.boots);
         this.stats.power++;
         break;
+      case "shield": {
+        audio.powerup();
+        this.stats.power++;
+        if (this.shield < 3) {
+          this.shield++;
+          this.toast({ text: "🛡 SHIELD UP!", sub: this.shield > 1 ? `${this.shield} shields active` : "Blocks one crash", color: "#35e0ff" });
+        } else {
+          this.coinsF += 60;
+          this.toast({ text: "🛡 SHIELD FULL", sub: "+60 coins", color: "#35e0ff" });
+        }
+        break;
+      }
       case "jetpack":
         audio.powerup();
         set("jet", m.jet);
@@ -3726,6 +3859,7 @@ export class Game {
           swing: () => this.rowSwing(z0),
           vent: () => this.rowVent(z0, 0.5),
           drop: () => this.rowDrop(z0),
+          skyfall: () => this.rowSkyFall(z0, 0.5),
           block: () => this.rowBlock(z0, 0.5),
           tunnel: () => this.rowTunnel(z0, b),
           trainwall: () => this.rowTrainWall(z0),

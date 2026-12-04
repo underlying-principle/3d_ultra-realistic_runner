@@ -3,7 +3,7 @@ import { mk, rng, toTex } from "./textures";
 
 // Extra procedural textures for new zones, obstacles and pickups.
 
-export type PickupKind = "magnet" | "jetpack" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "box" | "key";
+export type PickupKind = "magnet" | "jetpack" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "shield" | "box" | "key";
 
 /** generic tileable noise surface: base colour + blotches + speckles */
 function noiseTex(S: number, base: string, blots: string[], seed: number, opts: { n?: number; sp?: number; lines?: boolean } = {}) {
@@ -312,6 +312,26 @@ export function makeIconExt(kind: PickupKind) {
     g.fillRect(-48, -56, 24, 26);
     g.fillRect(-12, -56, 24, 26);
     g.fillRect(24, -56, 24, 26);
+  } else if (kind === "shield") {
+    g.fillStyle = "#35c8ff";
+    g.beginPath();
+    g.moveTo(0, -104);
+    g.bezierCurveTo(38, -84, 72, -80, 94, -78);
+    g.lineTo(94, 8);
+    g.bezierCurveTo(94, 60, 48, 92, 0, 112);
+    g.bezierCurveTo(-48, 92, -94, 60, -94, 8);
+    g.lineTo(-94, -78);
+    g.bezierCurveTo(-72, -80, -38, -84, 0, -104);
+    g.fill();
+    g.strokeStyle = "#0b3a5a";
+    g.lineWidth = 20;
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.beginPath();
+    g.moveTo(-40, 2);
+    g.lineTo(-8, 38);
+    g.lineTo(50, -46);
+    g.stroke();
   } else if (kind === "box") {
     g.fillStyle = "#7a3cff";
     g.fillRect(-80, -70, 160, 150);

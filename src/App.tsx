@@ -4,6 +4,7 @@ import { audio } from "./game/audio";
 import { preloadAvatars } from "./game/avatars";
 import {
   defaultSave,
+  bindPlatformEvents,
   gameReady,
   gameplayStarted,
   gameplayStopped,
@@ -82,7 +83,6 @@ export default function App() {
   const [flash, setFlash] = useState<{ color: string; key: number } | null>(null);
   const [reward, setReward] = useState<{ rewards: Reward[]; title: string } | null>(null);
   const [landscape, setLandscape] = useState(() => window.innerWidth / window.innerHeight > 1.15);
-  const runsSinceAd = useRef(0);
   const stateRef = useRef<GameState>("menu");
   const toastId = useRef(0);
   const reviveCount = useRef(0);
@@ -182,6 +182,13 @@ export default function App() {
       (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
       setReady(true);
       await initPlatform();
+      bindPlatformEvents({
+        onAudio: (enabled) => audio.setPlatformMuted(!enabled),
+        onPause: (paused) => {
+          audio.hold("platform-pause", paused);
+          if (paused && stateRef.current === "playing") game?.pause();
+        },
+      });
       const merged = await loadRemoteSave(saveRef.current);
       if (disposed) return;
       if (merged !== saveRef.current) {
@@ -217,6 +224,28 @@ export default function App() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // ---------------------------------------------------------------- music follows the screen
+  const unlocked = useRef(false);
+  useEffect(() => {
+    const unlock = () => {
+      if (unlocked.current) return;
+      unlocked.current = true;
+      audio.init();
+      audio.setMuted(saveRef.current.muted);
+      if (stateRef.current === "menu" || stateRef.current === "over") audio.menuMusic();
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+  useEffect(() => {
+    if (!unlocked.current) return;
+    if (state === "menu" || state === "over") audio.menuMusic();
+  }, [state]);
+
   // ---------------------------------------------------------------- pause on blur
   useEffect(() => {
     const auto = () => {
@@ -225,8 +254,8 @@ export default function App() {
     const vis = () => {
       if (document.hidden) {
         auto();
-        audio.suspend(true);
-      } else audio.suspend(false);
+        audio.hold("hidden", true);
+      } else audio.hold("hidden", false);
     };
     document.addEventListener("visibilitychange", vis);
     window.addEventListener("blur", auto);
@@ -242,18 +271,14 @@ export default function App() {
     if (!g || adBusy) return;
     audio.init();
     audio.click();
-    if (runsSinceAd.current >= 2 && stateRef.current !== "menu") {
+    if (stateRef.current === "over") {
       setAdBusy(true);
       await showInterstitial(
-        () => audio.suspend(true),
-        () => audio.suspend(false)
+        () => audio.hold("ad", true),
+        () => audio.hold("ad", false)
       );
       setAdBusy(false);
-      runsSinceAd.current = 0;
-    } else if (runsSinceAd.current >= 2) {
-      runsSinceAd.current = 0;
     }
-    runsSinceAd.current++;
     setResult(null);
     setNoAd(false);
     reviveCount.current = 0;
@@ -304,8 +329,8 @@ export default function App() {
     if (!g || adBusy) return;
     setAdBusy(true);
     const ok = await showRewarded(
-      () => audio.suspend(true),
-      () => audio.suspend(false)
+      () => audio.hold("ad", true),
+      () => audio.hold("ad", false)
     );
     setAdBusy(false);
     if (ok) {

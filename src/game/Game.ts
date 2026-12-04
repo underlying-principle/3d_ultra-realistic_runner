@@ -4,6 +4,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { makeBarrel, makeGate, makeSweeper } from "./extra";
+import { CRUMBLE_LEN, makeBoulder, makeCrumble, makePole } from "./obstacles3";
 import { audio } from "./audio";
 import {
   Assets,
@@ -167,6 +168,10 @@ interface Obstacle {
   drop: { state: number; y: number; vy: number } | null;
   passed: boolean;
   parts: Record<string, THREE.Object3D | null>;
+  /** lane-switching train state */
+  sw?: { from: number; to: number; t: number };
+  /** seconds since a telegraphed hazard was triggered (0 = dormant) */
+  st?: number;
 }
 
 interface Coin {
@@ -915,6 +920,7 @@ export class Game {
 
   // ===================================================================== state API
   private setState(s: GameState) {
+    if (s !== "playing") audio.silenceTrains();
     this.state = s;
     this.events.onState(s);
   }
@@ -1425,7 +1431,9 @@ export class Game {
 
   private addObstacle(kind: ObKind, lane: number, z: number, len: number, halfW: number, key: string, make: () => THREE.Group, extra = 0, topH = 0, data = 0) {
     const mesh = this.acquire(key, make);
+    (mesh.userData.reset as (() => void) | undefined)?.();
     mesh.position.set(laneX(lane), 0, z);
+    if (kind === "train") mesh.rotation.y = 0;
     const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
     this.obstacles.push(o);
     return o;
@@ -1577,14 +1585,19 @@ export class Game {
       coins: 1.2 - d * 0.5,
       low: 1.5,
       over: 1.3,
-      train: 10 + d * 2,
+      train: 5 + d * 2,
       trainwall: d > 0.02 ? 1.9 + d : 0.5,
       convoy: 4.2 + d * 1.2,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 14 + d * 4.5,
-      express: d > 0.01 ? 9.5 + d * 3 : 0,
-      crawler: 11,
+      oncoming: 20 + d * 5,
+      express: d > 0.01 ? 14 + d * 4 : 0,
+      crawler: 13,
+      traffic: 18 + d * 4,
+      switcher: d > 0.02 ? 7 + d * 3 : 0,
+      avalanche: d > 0.04 ? 4 : 0,
+      pole: d > 0.05 ? 3.5 : 0,
+      crumble: d > 0.03 ? 3.5 : 0,
       barrels: d > 0.01 ? 1.1 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
@@ -1609,6 +1622,7 @@ export class Game {
       W.train *= 1.4;
       W.oncoming *= 1.6;
       W.trainwall *= 0.5;
+      W.pole = 0;
       W.sweeper = 0;
       W.gate = 0;
     }
@@ -1641,6 +1655,10 @@ export class Game {
       W.crawler = 0;
     }
     if (mine || rift) {
+      W.switcher = 0;
+      W.pole = 0;
+      W.crumble = 0;
+      W.traffic *= 0.3;
       W.vehicles = 0;
       W.handcar = 0;
       W.yard = 0;
@@ -1680,6 +1698,16 @@ export class Game {
         return this.rowMovers(z0, d, true);
       case "crawler":
         return this.rowMovers(z0, d, false);
+      case "traffic":
+        return this.rowTraffic(z0, d);
+      case "switcher":
+        return this.rowSwitcher(z0);
+      case "avalanche":
+        return this.rowAvalanche(z0, d);
+      case "pole":
+        return this.rowPole(z0);
+      case "crumble":
+        return this.rowCrumble(z0, d);
       case "barrels":
         return this.rowBarrels(z0, d);
       case "gate":
@@ -1715,6 +1743,99 @@ export class Game {
       default:
         return this.rowCoins(z0);
     }
+  }
+
+  private lastOb() {
+    return this.obstacles[this.obstacles.length - 1];
+  }
+
+  /** busy line: several trains per lane thundering at the runner at different speeds, one after another */
+  private rowTraffic(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const blocked = Math.random() < 0.5 + d * 0.3 ? others : [pick(others)];
+    const sp = Math.max(this.speed, 20);
+    const pal = rnd(6);
+    let used = 0;
+    for (const l of blocked) {
+      const freight = Math.random() < 0.4;
+      const waves = 1 + rnd(2) + (d > 0.3 ? 1 : 0);
+      let delta = 2 + rnd(8);
+      for (let i = 0; i < waves; i++) {
+        const extra = 14 + rnd(26);
+        const cars = 1 + rnd(3);
+        const zs = (z0 - delta) * ((sp + extra) / sp);
+        this.addTrain(l, zs, cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
+        used = Math.max(used, delta + cars * CAR_LEN);
+        delta += cars * CAR_LEN + 22 + rnd(16);
+      }
+    }
+    this.coinLine(free, z0 - 1, z0 - used + 4, 0.9, 2.2);
+    if (Math.random() < 0.25) this.maybePickup(free, z0 - 14, 0.4);
+    this.safe = free;
+    return used + 4;
+  }
+
+  /** a train that horns, then slides across to the neighbouring lane while it charges you */
+  private rowSwitcher(z0: number) {
+    const [a, b, c] = [0, 1, 2].sort(() => Math.random() - 0.5);
+    const extra = 22 + rnd(8);
+    const sp = Math.max(this.speed, 20);
+    const cars = 1 + rnd(2);
+    this.addTrain(a, (z0 - 4) * ((sp + extra) / sp), cars, rnd(6), Math.random() < 0.5, extra, Math.random() < 0.3);
+    const o = this.lastOb();
+    o.data = 31;
+    o.sw = { from: a, to: b, t: 0 };
+    o.st = 0;
+    this.coinLine(c, z0, z0 - 24, 0.9, 2.2);
+    this.safe = c;
+    return 26;
+  }
+
+  /** boulders rolling down the lanes at different speeds - dodge sideways */
+  private rowAvalanche(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const lanes = d > 0.2 || Math.random() < 0.45 ? others : [pick(others)];
+    const sp = Math.max(this.speed, 20);
+    let span = 0;
+    for (const l of lanes) {
+      const n = 1 + rnd(2);
+      let delta = 2 + rnd(6);
+      for (let i = 0; i < n; i++) {
+        const extra = 11 + rnd(9);
+        const o = this.addObstacle("block", l, (z0 - delta) * ((sp + extra) / sp), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
+        o.phase = Math.random() * 6;
+        span = Math.max(span, delta + 3);
+        delta += 14 + rnd(8);
+      }
+    }
+    this.coinLine(free, z0, z0 - span - 8, 0.9, 2.1);
+    this.safe = free;
+    return span + 8;
+  }
+
+  /** a trackside pylon creaks, tips over and lies across all three lanes: jump it */
+  private rowPole(z0: number) {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const o = this.addObstacle("low", 1, z0 - 3, 1.2, 4.7, `pole${side}`, () => makePole(side), 0, 0, 32);
+    o.st = 0;
+    for (let l = 0; l < 3; l++) this.coinArc(l, z0 - 3, 3);
+    return 12;
+  }
+
+  /** rotten planks over the track: the cracks glow, then the deck collapses into a shaft */
+  private rowCrumble(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.25 + d * 0.3 ? 1 : 0);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      const o = this.addObstacle("pit", l, z0 - 4, CRUMBLE_LEN, 1.2, "crumble", () => makeCrumble(), 0, 0, 36);
+      o.st = 0;
+      this.coinArc(l, z0 - 4, 3.4);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    this.coinLine(free[0], z0, z0 - 8, 0.9);
+    return 11;
   }
 
   private rowCoins(z0: number) {
@@ -2397,6 +2518,11 @@ export class Game {
     if (this.tut) this.tutUpdate(dt);
     audio.intensity = clamp((speed - 11) / 22, 0, 1);
     audio.setWind(clamp(speed / MAX_SPEED, 0, 1), true);
+    {
+      const tl: { x: number; z: number; v: number; len: number }[] = [];
+      for (const o of this.obstacles) if (o.kind === "train" && o.extra > 0 && o.z - o.len / 2 < 40 && o.z + o.len / 2 > -200) tl.push({ x: laneX(o.lane), z: o.z, v: speed + o.extra, len: o.len });
+      audio.trains(tl);
+    }
 
     this.emitHud(false, dt);
   }
@@ -2517,7 +2643,7 @@ export class Game {
       }
       if (o.kind === "train" && o.moving && !o.warned && this.state === "playing" && o.z - o.len / 2 > -165) {
         o.warned = true;
-        audio.horn();
+        audio.horn(clamp(laneX(o.lane) / 6, -1, 1));
       }
       if (o.kind === "laser") {
         const t = (this.time + o.phase) % 2.6;
@@ -2578,6 +2704,92 @@ export class Game {
           this.zoneId = o.label;
           this.toast({ text: BIOMES[o.label].name, sub: "NEW ZONE", color: "#ffd23b", big: true });
           audio.zone();
+        }
+      }
+      if (o.kind === "train" && o.data === 31 && o.sw && this.state === "playing") {
+        const sw = o.sw;
+        const rel = this.speed + o.extra;
+        if (o.st === 0 && o.z - o.len / 2 > -rel * 2.5) {
+          o.st = 0.0001;
+          audio.horn(clamp(laneX(sw.to) / 6, -1, 1), 0.7);
+          this.toast({ text: "TRACK SWITCH!", sub: "Train changing lanes", color: "#ffb52b" });
+        }
+        if ((o.st ?? 0) > 0) {
+          o.st = (o.st ?? 0) + dt;
+          const k = clamp(((o.st ?? 0) - 0.75) / 0.85, 0, 1);
+          const e = k * k * (3 - 2 * k);
+          o.lane = sw.from + (sw.to - sw.from) * e;
+          o.mesh.position.x = laneX(o.lane);
+          o.mesh.rotation.y = k > 0 && k < 1 ? (sw.to - sw.from) * 0.05 * Math.sin(k * Math.PI) : 0;
+          if (o.z > -90 && Math.random() < 0.4) this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.6, 0.25, o.z - o.len / 2 + Math.random() * o.len, (Math.random() - 0.5) * 2, 1 + Math.random() * 1.5, 0, 0.35, 2.2, 1.6, 0.4, 0);
+        }
+      } else if (o.kind === "block" && o.data === 35) {
+        const sp = this.part(o, "spin");
+        if (sp) sp.rotation.x += (dt * (this.speed + o.extra)) / 1.05;
+        if (o.z > -60 && o.z < 6 && Math.random() < 0.35) this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.6, 0.15, o.z + 1.0, (Math.random() - 0.5) * 1.5, 0.6 + Math.random(), 2, 0.6, 0.55, 0.5, 0.45, 0.8);
+      } else if (o.kind === "low" && o.data >= 32 && o.data <= 34) {
+        const pv = o.mesh.getObjectByName("pivot");
+        const side = (o.mesh.userData.side as number) ?? 1;
+        const lampMat = o.mesh.userData.lampMat as THREE.MeshStandardMaterial | undefined;
+        if (o.st === 0 && this.state === "playing" && o.z > -(this.speed * 1.6 + 10)) {
+          o.st = 0.0001;
+          audio.creak();
+        }
+        if (o.st && pv) {
+          o.st += dt;
+          const t = o.st;
+          let ang = 0;
+          if (t < 0.5) ang = Math.sin(t * 38) * 0.018 + (t / 0.5) * 0.06;
+          else if (t < 1.1) {
+            const e = (t - 0.5) / 0.6;
+            ang = 0.06 + (Math.PI / 2 - 0.06) * e * e;
+            o.data = 33;
+          } else {
+            ang = Math.PI / 2 + (t < 1.25 ? Math.sin((t - 1.1) * 40) * 0.03 * (1 - (t - 1.1) / 0.15) : 0);
+            if (o.data !== 34) {
+              o.data = 34;
+              audio.smash("metal");
+              this.shake = Math.max(this.shake, 0.7);
+              for (let i = 0; i < 14; i++) this.sparks.spawn((Math.random() - 0.5) * 7, 0.3, o.z + (Math.random() - 0.5), (Math.random() - 0.5) * 4, 1 + Math.random() * 3, (Math.random() - 0.5) * 3, 0.6, 2.2, 1.7, 0.5, 4);
+              for (let i = 0; i < 12; i++) this.dust.spawn((Math.random() - 0.5) * 8, 0.2, o.z + (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 2, 0.8, 0.5, 0.45, 0.4, 1);
+            }
+          }
+          pv.rotation.z = side * ang;
+          if (lampMat) lampMat.emissiveIntensity = t < 0.5 ? (Math.floor(t * 18) % 2 ? 2.4 : 0.2) : 0.3;
+        }
+      } else if (o.kind === "pit" && o.data >= 36 && o.data <= 37) {
+        const planks = o.mesh.userData.planks as THREE.Mesh[];
+        const crackMat = o.mesh.userData.crackMat as THREE.MeshStandardMaterial;
+        if (o.st === 0 && this.state === "playing" && o.z - o.len / 2 > -(this.speed * 1.9 + 6)) {
+          o.st = 0.0001;
+          audio.creak();
+        }
+        if (o.st) {
+          o.st += dt;
+          const t = o.st;
+          if (t < 0.9) {
+            crackMat.emissiveIntensity = 0.6 + 1.6 * (0.5 + 0.5 * Math.sin(t * 30));
+            planks.forEach((p, i) => (p.position.y = 0.1 + Math.sin(t * 44 + i * 1.7) * 0.02 * (t / 0.9)));
+          } else {
+            if (o.data !== 37) {
+              o.data = 37;
+              const hole = o.mesh.getObjectByName("hole");
+              if (hole) hole.visible = true;
+              audio.smash("wood");
+              this.shake = Math.max(this.shake, 0.45);
+              for (let i = 0; i < 12; i++) this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2, 0.2, o.z + (Math.random() - 0.5) * CRUMBLE_LEN, (Math.random() - 0.5) * 2, 1.5 + Math.random() * 2.5, 0, 0.7, 0.45, 0.4, 0.35, 1);
+            }
+            crackMat.emissiveIntensity = Math.max(0, 1.6 - (t - 0.9) * 3);
+            planks.forEach((p) => {
+              if (!p.visible) return;
+              p.userData.vy = (p.userData.vy ?? 0) - 24 * dt;
+              p.position.y += p.userData.vy * dt;
+              p.position.x += p.userData.vx * dt;
+              p.rotation.z += p.userData.spin * dt;
+              p.rotation.x += p.userData.spin * 0.6 * dt;
+              if (p.position.y < -3) p.visible = false;
+            });
+          }
         }
       }
       if (o.drop) {
@@ -2664,11 +2876,11 @@ export class Game {
           this.hit(o, depth < (o.moving ? 2.4 : 1.0) ? "front" : "side");
         }
       } else if (o.kind === "low") {
-        if (!o.hit && o.data !== 18 && p.y < (o.data === 8 ? 1.0 : 0.92)) this.hit(o, "front");
+        if (!o.hit && o.data !== 18 && o.data !== 32 && o.data !== 33 && p.y < (o.data === 8 ? 1.0 : 0.92)) this.hit(o, "front");
       } else if (o.kind === "over") {
         if (!o.hit && p.y + ph > 1.12 && p.y < 2.9) this.hit(o, "front");
       } else if (o.kind === "pit") {
-        if (p.y < 0.3 && this.power.hover <= 0 && this.inv <= 0) this.crash(true);
+        if (o.data !== 36 && p.y < 0.3 && this.power.hover <= 0 && this.inv <= 0) this.crash(true);
       } else if (o.kind === "laser") {
         const t = (this.time + o.phase) % 2.6;
         if (t < 1.7 && !o.hit) {

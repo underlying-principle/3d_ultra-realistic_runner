@@ -482,18 +482,31 @@ export function poseRunner(r: Runner, p: Pose) {
       break;
     }
     case "showcase": {
-      // friendly wave: right arm raised out to the side, forearm up, hand rocking side to side
+      // Friendly greeting loop: the right arm lifts smoothly, the forearm waves from the elbow with a little
+      // wrist twist, then it lowers again while the free arm sways and the body breathes. Everything is eased
+      // (no snapping) so the hand never flicks or pops between poses.
+      const CYC = 9;
+      const c = p.t % CYC;
+      const ss = (a: number, b: number, x: number) => {
+        const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const up = ss(0.2, 1.1, c) * (1 - ss(6.2, 7.3, c)); // 0 = rested, 1 = raised
       const b = Math.sin(p.t * 2.2);
-      const wave = Math.sin(p.t * 6.2);
-      set(0.12 + b * 0.04, 0.3, 0.35, 0.2, 0.04, -0.04, -0.06, -0.12);
-      r.armL.rotation.z = 0.12;
-      r.armR.rotation.z = -1.6 + Math.sin(p.t * 1.3) * 0.04;
-      r.foreR.rotation.z = -1.25 + wave * 0.4;
-      r.foreR.rotation.y = 0.35;
+      const sway = Math.sin(p.t * 1.1);
+      const wv = Math.sin((c - 1.0) * 6.0) * ss(1.0, 1.5, c) * (1 - ss(5.7, 6.4, c));
+      // free arm: relaxed, drifting a little with the breathing
+      set(0.1 + b * 0.04, 0.3 * (1 - up) + 0.05 * up, 0.3 + b * 0.03, 0.2 * (1 - up), 0.04, -0.04, -0.06, -0.12);
+      r.armL.rotation.z = 0.15 + sway * 0.02;
+      r.armL.rotation.y = sway * 0.03;
+      // waving arm
+      r.armR.rotation.z = -0.12 + (-1.72 + 0.12) * up + wv * 0.05;
+      r.foreR.rotation.z = (-1.3 + wv * 0.42) * up;
+      r.foreR.rotation.y = wv * 0.18 * up;
       r.torso.scale.y = 1 + b * 0.012;
-      r.torso.rotation.z = 0.05;
-      r.head.rotation.y = Math.sin(p.t * 0.8) * 0.15;
-      r.head.rotation.z = -0.07;
+      r.torso.rotation.z = 0.03 * up;
+      r.head.rotation.y = Math.sin(p.t * 0.8) * 0.15 - 0.1 * up;
+      r.head.rotation.z = -0.05 * up;
       r.rig.position.y = -0.7 + b * 0.006;
       break;
     }

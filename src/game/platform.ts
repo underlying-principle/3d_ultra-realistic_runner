@@ -73,7 +73,6 @@ export const defaultSave = (): SaveData => ({
 });
 
 let bridgeReady = false;
-let lastInterstitial = 0;
 
 function bridge(): any | null {
   return bridgeReady ? window.bridge ?? null : null;
@@ -174,8 +173,6 @@ export function rewardedSupported(): boolean {
 export async function showInterstitial(onOpen?: () => void, onClose?: () => void): Promise<void> {
   const b = bridge();
   if (!b?.advertisement || !b.advertisement.isInterstitialSupported) return;
-  if (Date.now() - lastInterstitial < 60_000) return;
-  lastInterstitial = Date.now();
   await new Promise<void>((resolve) => {
     let done = false;
     const finish = () => {
@@ -233,4 +230,21 @@ export async function showRewarded(onOpen?: () => void, onClose?: () => void): P
     }
     setTimeout(finish, 120_000);
   });
+}
+
+/**
+ * Playgama requires the game to mute / pause whenever the platform says so (ads, tab switches, host pause).
+ * The initial values must be applied manually - the events only fire on later changes.
+ */
+export function bindPlatformEvents(h: { onAudio: (enabled: boolean) => void; onPause: (paused: boolean) => void }) {
+  const b = bridge();
+  if (!b?.platform) return;
+  try {
+    if (b.platform.isAudioEnabled === false) h.onAudio(false);
+    if (b.platform.isPaused === true) h.onPause(true);
+    b.platform.on?.(b.EVENT_NAME.AUDIO_STATE_CHANGED, (enabled: boolean) => h.onAudio(!!enabled));
+    b.platform.on?.(b.EVENT_NAME.PAUSE_STATE_CHANGED, (paused: boolean) => h.onPause(!!paused));
+  } catch {
+    /* ignore */
+  }
 }

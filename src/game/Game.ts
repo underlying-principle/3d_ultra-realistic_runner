@@ -122,11 +122,15 @@ const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; de
 
 const NUM_CHUNKS = 7;
 const SPAWN_Z = -215;
-/** how far behind the player obstacles may exist before being pooled again.
- *  Moving trains spawn deep ahead (scaled by their speed) and fast rows chain
- *  beyond the spawn line, so this must be generous or content dies unseen. */
+/** how far ahead (negative z) obstacles may live before they return to the pool.
+ *  Chained rows (convoys, jump sequences, bombardments) reach ~340 m. */
 const CULL_STATIC = SPAWN_Z - 200;
-const CULL_MOVER = SPAWN_Z - 520;
+/** moving trains are parked far deeper and only driven in when their slot arrives (see moverZ) */
+const CULL_MOVER = SPAWN_Z - 1100;
+/** a moving train is not drawn until it is inside this range - it emerges from the fog instead of popping in */
+const DRAW_Z = SPAWN_Z - 200;
+/** a moving train visibly sweeps its lane up to this far ahead, so nothing may stand in that corridor */
+const CORRIDOR = 150;
 const BASE_SPEED = 11;
 const MAX_SPEED = 38;
 const REWIND_T = 1.5;
@@ -137,22 +141,25 @@ const TAU = Math.PI * 2;
 const MAX_COINS = 600;
 const DIVE_SPEED = 30;
 const T_UP = 0.8;
-/** soaring phase of the sky flight (5x the original 4.8s) */
-const T_DIVE = 24;
-/** how many seconds of dive path is kept populated ahead of the flyer */
-const DIVE_AHEAD = 7;
+/** soaring phase of the sky flight. Together with T_UP it is 28 s - 5x the original 5.6 s. */
+const T_DIVE = 27.2;
+/** parachute glide that ends the flight: 44 m at 2.5 m/s. Whole flight 45.6 s vs 9.1 s before. */
+const CHUTE_ALT = 44;
+const CHUTE_FALL = 2.5;
 const DIVE_ALT = 62;
-const CHUTE_ALT = 14;
-const CHUTE_FALL = 4;
+/** seconds of flight path kept stocked ahead of the flyer */
+const DIVE_AHEAD = 6;
 const PORTAL_EVERY = 1250;
-/** guaranteed power-up spacing (metres, before luck) */
-const PICKUP_EVERY = 250;
+/** guaranteed power-up cadence (metres, shortened by luck) */
+const PICKUP_EVERY = 230;
+/** row types that cover every lane: impossible while a moving train is still sweeping one of them */
+const LANE_WIDE: Record<string, string> = { gate: "low", pole: "low", sweeper: "barrels", swing: "beam", trainwall: "train" };
 
 type PK = "magnet" | "jet" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "rift";
 const POWER_TIME: Record<PK, number> = { magnet: 10, jet: 7, x2: 12, boots: 10, hover: BOARD_TIME, chute: 9, dive: T_UP + T_DIVE, drill: 12, rift: 18 };
 
-/** pickup tokens that make sense to catch while soaring */
-const AIR_PICKUPS: PickupKind[] = ["magnet", "x2", "boots", "hover", "shield"];
+/** pickup tokens that make sense to catch while airborne (jetpack / dive / drill would fight the flight) */
+const AIR_PICKUPS: PickupKind[] = ["magnet", "x2", "boots", "hover", "shield", "key", "box"];
 
 const laneX = (l: number) => (l - 1) * LANE_W;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -185,6 +192,8 @@ interface Obstacle {
   sw?: { from: number; to: number; t: number };
   /** seconds since a telegraphed hazard was triggered (0 = dormant) */
   st?: number;
+  /** player-travel distance at which a moving hazard reaches the runner (drives its position) */
+  arrive?: number;
 }
 
 interface Coin {
@@ -307,6 +316,10 @@ export class Game {
   private menuZone = "city";
   private lastPortalDist = 0;
   private lastPickupDist = 0;
+  /** player-travel distance up to which each lane is a moving-train corridor (nothing may stand there) */
+  private laneHold = [0, 0, 0];
+  /** lanes reserved at the row currently being spawned */
+  private heldLane = [false, false, false];
   private riftCoins = 0;
   private diveLaid = 0;
   private diveIdx = 0;
@@ -1032,6 +1045,8 @@ export class Game {
     this.zoneId = "city";
     this.lastPortalDist = 200;
     this.lastPickupDist = 0;
+    this.laneHold = [0, 0, 0];
+    this.heldLane = [false, false, false];
     this.riftCoins = 0;
     this.tunnelEnd = 0;
     this.tunnelK = 0;
@@ -1431,8 +1446,11 @@ export class Game {
   private acquire(key: string, make: () => THREE.Group) {
     const arr = this.pools.get(key);
     const m = arr && arr.length ? arr.pop()! : make();
+    // a previous use may have hidden parts (falling payloads): restore the intact look
+    for (const c of m.children) c.visible = true;
     m.visible = true;
     m.position.y = 0;
+    (m.userData.reset as (() => void) | undefined)?.();
     const mark = m.getObjectByName("mark");
     if (mark) mark.visible = false;
     this.scene.add(m);
@@ -1450,12 +1468,62 @@ export class Game {
 
   private addObstacle(kind: ObKind, lane: number, z: number, len: number, halfW: number, key: string, make: () => THREE.Group, extra = 0, topH = 0, data = 0) {
     const mesh = this.acquire(key, make);
-    (mesh.userData.reset as (() => void) | undefined)?.();
     mesh.position.set(laneX(lane), 0, z);
     if (kind === "train") mesh.rotation.y = 0;
     const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
+    if (extra > 0) {
+      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear while the train sweeps it
+      const v = Math.max(this.baseSp, 4);
+      const arrive = this.distance + (z * v) / (v + extra);
+      o.arrive = arrive;
+      this.holdLane(lane, arrive, 12 + (CORRIDOR * extra) / (v + extra));
+    }
     this.obstacles.push(o);
     return o;
+  }
+
+  /** reserves a lane for a moving train until `for_` metres after its arrival slot */
+  private holdLane(lane: number, arrive: number, for_: number) {
+    this.laneHold[lane] = Math.max(this.laneHold[lane], arrive + for_);
+  }
+
+  /**
+   * Spawn depth for a hazard closing at `extra` m/s whose slot is `zTarget`: it reaches the runner
+   * exactly when a parked obstacle at zTarget would. Speed-independent (the hazard is driven by
+   * the runner's progress in scroll()), so the formula only has to be the inverse of that motion.
+   */
+  private moverZ(zTarget: number, extra: number): number {
+    const v = Math.max(this.baseSp, 4);
+    return (zTarget * (v + extra)) / v;
+  }
+
+  /** lanes where a hazard may stand at the row being spawned */
+  private openLanes(): number[] {
+    return [0, 1, 2].filter((l) => !this.heldLane[l]);
+  }
+
+  /** `count` random lanes that may take hazards (never a moving-train corridor) */
+  private pickLanes(count: number): number[] {
+    return this.openLanes()
+      .sort(() => Math.random() - 0.5)
+      .slice(0, count);
+  }
+
+  /**
+   * Picks the clear lane plus the lanes that may take hazards for a row.
+   * The clear lane stays within one lane change of the previous row's. A lane a moving train is
+   * still sweeping is clear *right now*, so it may be the free lane, but never a hazard lane.
+   * Returns no hazard lanes only when every lane is a corridor (caller falls back to coins).
+   */
+  private splitLanes(): { free: number; others: number[] } {
+    const all = [0, 1, 2];
+    let free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    let others = all.filter((l) => l !== free && !this.heldLane[l]);
+    if (!others.length && this.heldLane.some((h) => !h)) {
+      free = all.find((l) => this.heldLane[l])!;
+      others = all.filter((l) => !this.heldLane[l]);
+    }
+    return { free, others };
   }
 
   private addCoin(x: number, y: number, z: number, sky = false) {
@@ -1777,21 +1845,18 @@ export class Game {
 
   /** busy line: several trains per lane thundering at the runner at different speeds, one after another */
   private rowTraffic(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
-    const others = [0, 1, 2].filter((l) => l !== free);
+    const { free, others } = this.splitLanes();
     const blocked = Math.random() < 0.5 + d * 0.3 ? others : [pick(others)];
-    const sp = Math.max(this.speed, 20);
     const pal = rnd(6);
     let used = 0;
     for (const l of blocked) {
       const freight = Math.random() < 0.4;
       const waves = 1 + rnd(2) + (d > 0.3 ? 1 : 0);
+      const extra = 14 + rnd(26); // one speed per lane, so the waves of a lane never overtake each other
       let delta = 2 + rnd(8);
       for (let i = 0; i < waves; i++) {
-        const extra = 14 + rnd(26);
         const cars = 1 + rnd(3);
-        const zs = (z0 - delta) * ((sp + extra) / sp);
-        this.addTrain(l, zs, cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
+        this.addTrain(l, this.moverZ(z0 - delta, extra), cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
         used = Math.max(used, delta + cars * CAR_LEN);
         delta += cars * CAR_LEN + 22 + rnd(16);
       }
@@ -1804,15 +1869,20 @@ export class Game {
 
   /** a train that horns, then slides across to the neighbouring lane while it charges you */
   private rowSwitcher(z0: number) {
-    const [a, b, c] = [0, 1, 2].sort(() => Math.random() - 0.5);
+    // it sweeps both its lanes, so both must be clear of traffic
+    const open = this.pickLanes(3);
+    if (open.length < 2) return this.rowMovers(z0, 0.5, false);
+    const a = open[0];
+    const b = open[1];
+    const c = [0, 1, 2].find((l) => l !== a && l !== b)!;
     const extra = 22 + rnd(8);
-    const sp = Math.max(this.speed, 20);
     const cars = 1 + rnd(2);
-    this.addTrain(a, (z0 - 4) * ((sp + extra) / sp), cars, rnd(6), Math.random() < 0.5, extra, Math.random() < 0.3);
+    this.addTrain(a, this.moverZ(z0 - 4, extra), cars, rnd(6), Math.random() < 0.5, extra, Math.random() < 0.3);
     const o = this.lastOb();
     o.data = 31;
     o.sw = { from: a, to: b, t: 0 };
     o.st = 0;
+    this.holdLane(b, o.arrive!, 12 + (CORRIDOR * extra) / (Math.max(this.baseSp, 4) + extra));
     this.coinLine(c, z0, z0 - 24, 0.9, 2.2);
     this.safe = c;
     return 26;
@@ -1820,17 +1890,15 @@ export class Game {
 
   /** boulders rolling down the lanes at different speeds - dodge sideways */
   private rowAvalanche(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
-    const others = [0, 1, 2].filter((l) => l !== free);
+    const { free, others } = this.splitLanes();
     const lanes = d > 0.2 || Math.random() < 0.45 ? others : [pick(others)];
-    const sp = Math.max(this.speed, 20);
     let span = 0;
     for (const l of lanes) {
       const n = 1 + rnd(2);
+      const extra = 11 + rnd(9); // one speed per lane
       let delta = 2 + rnd(6);
       for (let i = 0; i < n; i++) {
-        const extra = 11 + rnd(9);
-        const o = this.addObstacle("block", l, (z0 - delta) * ((sp + extra) / sp), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
+        const o = this.addObstacle("block", l, this.moverZ(z0 - delta, extra), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
         o.phase = Math.random() * 6;
         span = Math.max(span, delta + 3);
         delta += 14 + rnd(8);
@@ -1841,25 +1909,41 @@ export class Game {
     return span + 8;
   }
 
-  /** fills the band between two rows so runs never read as empty: coin trail + a lone jumpable hazard */
+  /**
+   * Keeps the band between two rows from reading as empty: a coin trail on the clear lane, the
+   * guaranteed power-up cadence, and - while the runner is still slow enough to have time for it -
+   * a lone barrier on that trail so even the gaps ask for a jump or a roll.
+   */
   private fillGap(from: number, span: number, d: number) {
-    if (span < 9) return;
-    this.coinLine(this.safe, from - 2, from - span + 1.5, 0.9, 2.2);
-    if (span > 13 && d > 0.1 && !this.inTunnelAhead() && Math.random() < 0.42) {
-      const l = (this.safe + 1 + rnd(2)) % 3;
-      if (Math.random() < 0.65) this.addLow(l, from - span * 0.55);
-      else this.addOver(l, from - span * 0.55);
+    if (span < 6) return;
+    const lane = this.safe;
+    const x = laneX(lane);
+    // guaranteed power-up: always on the clear lane, mid-gap, so every run hands out magnets / boots / keys
+    const give = this.distance - this.lastPickupDist > PICKUP_EVERY / this.mods.luck;
+    const pkZ = from - span * 0.5;
+    if (give) {
+      this.lastPickupDist = this.distance;
+      this.placePickup(lane, pkZ);
+    }
+    for (let z = from - 2; z > from - span + 1.5; z -= 2.2) if (!give || Math.abs(z - pkZ) > 2.6) this.addCoin(x, 0.9, z);
+    if (give || d < 0.04 || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
+    if (Math.random() < 0.6) {
+      this.addLow(lane, pkZ);
+      this.coinArc(lane, pkZ);
+    } else {
+      this.addOver(lane, pkZ);
+      this.coinLine(lane, pkZ + 3, pkZ - 3, 0.6, 1.3);
     }
   }
 
   /**
-   * Bombardment from the sky: boulders, cargo containers and even train cars
-   * crash down onto telegraphed spots. At most two lanes are hammered so a
-   * dodge always exists; every drop is marked with a pulsing warning decal.
+   * Bombardment from the sky: boulders, cargo containers and even whole train cars crash down
+   * onto telegraphed spots. At most two lanes are hammered so a dodge always exists; every landing
+   * zone is marked with a pulsing decal long before the payload drops.
    */
   private rowSkyFall(z0: number, d: number) {
-    const twoLanes = Math.random() < 0.4 + d * 0.3;
-    const hit = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, twoLanes ? 2 : 1);
+    const hit = this.pickLanes(Math.random() < 0.4 + d * 0.3 ? 2 : 1);
+    if (!hit.length) return this.rowCoins(z0);
     const free = [0, 1, 2].filter((l) => !hit.includes(l));
     const n = 2 + rnd(1 + Math.round(d * 2));
     let span = 0;
@@ -1868,37 +1952,35 @@ export class Game {
       const z = z0 - 2 - i * (12 + rnd(8));
       const r = Math.random();
       let o: Obstacle;
-      if (r < 0.42) o = this.addBlock(lane, z, 3); // granite boulder
-      else if (r < 0.78) o = this.addBlock(lane, z, rnd(3)); // cargo container
+      if (r < 0.4) o = this.addBlock(lane, z, 3); // granite boulder
+      else if (r < 0.72) o = this.addBlock(lane, z, rnd(3)); // cargo container
       else {
-        this.addTrain(lane, z, 1, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.5);
+        // a train car dropped from a crane / flying freight - lands as a climbable wagon
+        this.addTrain(lane, z + CAR_LEN / 2, 1, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.5);
         o = this.lastOb();
-        this.attachWarn(o, o.len);
       }
-      o.drop = { state: 0, y: 26 + Math.random() * 10, vy: 0 };
-      o.mesh.visible = false;
-      const m = this.part(o, "mark");
-      if (m) m.visible = true;
-      span = Math.max(span, z0 - z + 7);
+      this.armDrop(o, 26 + Math.random() * 12);
+      span = Math.max(span, z0 - z + o.len / 2);
     }
-    const cl = free.length ? free[rnd(free.length)] : rnd(3);
+    const cl = free.length ? free[rnd(free.length)] : hit[0];
     this.coinLine(cl, z0 - 1, z0 - span, 0.9, 2.1);
     this.safe = cl;
-    if (Math.random() < 0.4) this.maybePickup(cl, z0 - span * 0.55, 0.55);
-    return span + 5;
+    if (Math.random() < 0.4) this.maybePickup(cl, z0 - span * 0.5, 0.6);
+    return span + 6;
   }
 
-  /** warning decal under an obstacle that is about to fall; pooled meshes keep it and `acquire` hides it */
-  private attachWarn(o: Obstacle, len: number) {
-    if (o.mesh.getObjectByName("mark")) return;
-    const mark = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.5, len + 0.8),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.2, 0.2), transparent: true, opacity: 0.4, depthWrite: false, toneMapped: false })
-    );
-    mark.rotation.x = -Math.PI / 2;
-    mark.position.y = 0.34;
-    mark.name = "mark";
-    o.mesh.add(mark);
+  /** puts a payload in the sky above its landing zone: only the payload is hidden, its warning decal stays visible */
+  private armDrop(o: Obstacle, height: number) {
+    o.drop = { state: 0, y: height, vy: 0 };
+    o.mesh.visible = true;
+    for (const c of o.mesh.children) if (c.name !== "mark") c.visible = false;
+    const m = this.part(o, "mark");
+    if (m) m.visible = true;
+  }
+
+  /** the payload has been released: show it falling in */
+  private releaseDrop(o: Obstacle) {
+    for (const c of o.mesh.children) c.visible = true;
   }
 
   /** floating pickup token at an arbitrary air position (dive paths, jetpack lanes) */
@@ -2739,12 +2821,20 @@ export class Game {
     }
     this.cursor += dz;
     if (this.tunnelEnd !== 0) this.tunnelEnd += dz;
+    const guided = dz >= 0 && this.state === "playing";
+    const v = Math.max(this.baseSp, 4);
     for (let i = this.obstacles.length - 1; i >= 0; i--) {
       const o = this.obstacles[i];
-      o.z += dz + (dz >= 0 ? o.extra * dt : 0);
+      if (guided && o.arrive !== undefined) {
+        // moving hazards are driven by the runner's progress: they reach z = 0 exactly when their
+        // row slot does, whatever the current speed (ramp-up, slow-mo, sky flight, head start),
+        // and keep rolling out behind the runner afterwards
+        o.z = -((v + o.extra) * (o.arrive - this.distance)) / v;
+      } else o.z += dz + (dz >= 0 ? o.extra * dt : 0);
       o.mesh.position.z = o.z;
-      const behind = o.moving ? CULL_MOVER : CULL_STATIC;
-      if (o.z - o.len / 2 > 24 || o.z + o.len / 2 < behind) this.releaseObstacle(i);
+      // parked trains wait deep ahead for their slot: skip drawing them until they are inside the fogged corridor
+      if (o.moving) o.mesh.visible = o.z + o.len / 2 > DRAW_Z;
+      if (o.z - o.len / 2 > 24 || o.z + o.len / 2 < (o.moving ? CULL_MOVER : CULL_STATIC)) this.releaseObstacle(i);
     }
     this.sparks.update(dt, dz);
     this.dust.update(dt, dz);

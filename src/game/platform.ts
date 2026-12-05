@@ -139,24 +139,35 @@ export function persistSave(data: SaveData) {
 }
 
 export function gameReady() {
+  sendPlatformMessage("game_ready");
+}
+
+// --- lifecycle reporting (Bridge v2 message set: level_started / paused / resumed / failed) ---
+export function levelStarted() {
+  sendPlatformMessage("level_started");
+}
+export function levelPaused() {
+  sendPlatformMessage("level_paused");
+}
+export function levelResumed() {
+  sendPlatformMessage("level_resumed");
+}
+export function levelFailed() {
+  sendPlatformMessage("level_failed");
+}
+
+/** host language for localization decisions (Playgama required step: read after init) */
+export function platformLanguage(): string | null {
   try {
-    bridge()?.platform?.sendMessage("game_ready");
+    return bridge()?.platform?.language ?? null;
   } catch {
-    /* ignore */
+    return null;
   }
 }
 
-export function gameplayStarted() {
+function sendPlatformMessage(msg: string) {
   try {
-    bridge()?.platform?.sendMessage("gameplay_started");
-  } catch {
-    /* ignore */
-  }
-}
-
-export function gameplayStopped() {
-  try {
-    bridge()?.platform?.sendMessage("gameplay_stopped");
+    bridge()?.platform?.sendMessage(msg);
   } catch {
     /* ignore */
   }

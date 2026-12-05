@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import * as TX from "./textures";
-import { addAccessories, type SkinDef } from "./characters";
+import { addAccessories, type BodyDef, type SkinDef } from "./characters";
 import { makeHoverboard, makeParachute } from "./props";
 import { avatarsReady, buildAvatarRunner, driveAvatar, type AvatarRig } from "./avatars";
 
@@ -89,7 +89,7 @@ function buildProceduralRunner(def: SkinDef): Runner {
   // pelvis
   const pelvis = reg(new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 14), pants));
   {
-    const shp = def.body ?? {};
+    const shp = (def.body ?? {}) as BodyDef;
     pelvis.scale.set(1.15 * (shp.hips ?? 1), 0.8, 0.9 * (1 + ((shp.waist ?? 1) - 1) * 0.5));
   }
   pelvis.position.y = 0.93;
@@ -99,7 +99,7 @@ function buildProceduralRunner(def: SkinDef): Runner {
   // torso
   const torso = reg(new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.26, 8, 16), hoodie));
   {
-    const shp = def.body ?? {};
+    const shp = (def.body ?? {}) as BodyDef;
     torso.scale.set(1.18 * (shp.chest ?? 1), 1, 0.78 * (shp.waist ?? 1));
   }
   torso.position.y = 1.2;

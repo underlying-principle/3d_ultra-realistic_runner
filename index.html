@@ -14,15 +14,24 @@
       html, body { background: #0b1020; margin: 0; }
     </style>
     <script>
-      // Playgama Bridge (the only external script allowed by Playgama). Skipped for local / file previews.
+      // Playgama Bridge SDK (the only external script allowed by Playgama).
+      // v2 per https://wiki.playgama.com/playgama/bridge-sdk/setup.md, with a v1
+      // fallback for environments that cache the old bundle. Skipped for local / file previews.
       (function () {
         try {
           var ctx = [location.hostname, document.referrer, location.search, (location.ancestorOrigins && Array.prototype.join.call(location.ancestorOrigins, ",")) || ""].join(" ").toLowerCase();
           if (location.protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
-          var s = document.createElement("script");
-          s.src = "https://bridge.playgama.com/v1/stable/playgama-bridge.js";
-          s.onerror = function () {};
-          document.head.appendChild(s);
+          var load = function (src, next) {
+            var s = document.createElement("script");
+            s.src = src;
+            s.onerror = function () {
+              if (next) next();
+            };
+            document.head.appendChild(s);
+          };
+          load("https://bridge.playgama.com/v2/stable/playgama-bridge.js", function () {
+            load("https://bridge.playgama.com/v1/stable/playgama-bridge.js");
+          });
         } catch (e) {}
       })();
     </script>

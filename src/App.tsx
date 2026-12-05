@@ -6,8 +6,10 @@ import {
   defaultSave,
   bindPlatformEvents,
   gameReady,
-  gameplayStarted,
-  gameplayStopped,
+  levelStarted,
+  levelPaused,
+  levelResumed,
+  levelFailed,
   initPlatform,
   loadRemoteSave,
   loadSave,
@@ -138,10 +140,13 @@ export default function App() {
           {
             onHud: (h) => setHud(h),
             onState: (s) => {
+              const prev = stateRef.current;
               stateRef.current = s;
               setState(s);
-              if (s === "playing") gameplayStarted();
-              else gameplayStopped();
+              // Playgama v2 lifecycle: level_started / paused / resumed / failed
+              if (s === "playing") (prev === "paused" ? levelResumed() : levelStarted());
+              else if (s === "paused") levelPaused();
+              else if (s === "over") levelFailed();
             },
             onGameOver: (r) => {
               const extra = bankRun(r);

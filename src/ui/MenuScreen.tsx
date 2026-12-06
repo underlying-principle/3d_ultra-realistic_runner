@@ -567,6 +567,9 @@ function PlayBlock({ save, update, play, adBusy, setView, setTod }: Props) {
       <div className="text-center text-[11px] font-bold tracking-wider text-white/80 sm:text-xs">
         🏆 BEST {save.best.toLocaleString()} · LV {save.level} · x{scoreMultiplierForLevel(save.level).toFixed(1)}
       </div>
+      <div className="text-center text-[10px] font-bold tracking-wider text-white/55 sm:text-[11px]">
+        🏃 {save.totalRuns.toLocaleString()} RUNS · 📏 {(save.totalDistance / 1000).toFixed(1)} KM · 🪙 {save.totalCoinsCollected.toLocaleString()} SHARDS
+      </div>
     </>
   );
 }

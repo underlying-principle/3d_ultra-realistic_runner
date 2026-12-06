@@ -189,8 +189,9 @@ function TutorialCard({ t, onSkip }: { t: TutorialInfo; onSkip: () => void }) {
   return (
     <>
       {t.wait && <div className="tut-dim pointer-events-none absolute inset-0" />}
+      {/* pointer-events-none so swipes pass through to the canvas; only SKIP needs input */}
       <div className="pointer-events-none absolute inset-x-0 top-[27%] flex flex-col items-center gap-2 px-3 fade-in">
-        <div className="panel pointer-events-auto flex w-[min(92vw,460px)] items-center gap-4 rounded-3xl px-4 py-3">
+        <div className="panel flex w-[min(92vw,460px)] items-center gap-4 rounded-3xl px-4 py-3">
           <div className="flex h-16 w-16 flex-none items-center justify-center rounded-2xl bg-white/10 text-4xl">
             <span style={g.anim ? { animation: g.anim } : undefined}>{g.icon}</span>
           </div>

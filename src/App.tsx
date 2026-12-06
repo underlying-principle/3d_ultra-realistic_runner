@@ -18,6 +18,7 @@ import {
   rewardedSupported,
   showInterstitial,
   showRewarded,
+  platformLanguage,
   type SaveData,
 } from "./game/platform";
 import { MISSION_TPLS, applyRunStats, cardById, computeMods, grantReward, rollCard, scoreMultiplierForLevel, type MissionSlot, type Reward } from "./game/meta";
@@ -134,6 +135,10 @@ export default function App() {
     const boot = window.setTimeout(async () => {
       const local = loadSave();
       await initPlatform();
+      // Playgama required step: read platform.language after init (UI is English-only
+      // today, but the document language must still reflect the host locale).
+      const lang = platformLanguage();
+      if (lang) document.documentElement.lang = lang;
       setLoadingProgress(8);
       try {
         await preloadAvatars();
@@ -155,6 +160,7 @@ export default function App() {
             onGameOver: (r) => {
               const extra = bankRun(r);
               setResult({ ...r, ...extra });
+              if (extra.leveledUp) audio.levelUp();
             },
             onToast: (t) => {
               const id = ++toastId.current;
@@ -188,7 +194,11 @@ export default function App() {
         return;
       }
       gameRef.current = game;
-      (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
+      // Headless-harness / debug hook. Gated behind ?debug so the public build
+      // exposes no save-editing or god-mode console.
+      if (new URLSearchParams(location.search).has("debug")) {
+        (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
+      }
       setReady(true);
       setLoadingProgress(75);
       bindPlatformEvents({
@@ -254,6 +264,8 @@ export default function App() {
   useEffect(() => {
     if (!unlocked.current) return;
     if (state === "menu" || state === "over") audio.menuMusic();
+    // duck the music a little while a panel sits on top of it
+    audio.musicLevel(state === "paused" || state === "over" ? 0.7 : 1);
   }, [state]);
 
   // ---------------------------------------------------------------- pause on blur

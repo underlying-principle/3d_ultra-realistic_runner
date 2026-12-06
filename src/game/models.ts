@@ -1340,5 +1340,8 @@ export class Assets {
   }
 }
 
-// Debug hook for the headless test harness.
-(globalThis as unknown as Record<string, unknown>).__rrDrive = driveAvatar;
+// Debug hook for the headless test harness — only exposed with ?debug, so the
+// shipped build carries no cheat console.
+if (new URLSearchParams(location.search).has("debug")) {
+  (globalThis as unknown as Record<string, unknown>).__rrDrive = driveAvatar;
+}

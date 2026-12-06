@@ -566,17 +566,6 @@ export class SynthEngine {
     this.noise(t, 0.18, 0.05, this.sfx, { type: "highpass", f0: 6000, f1: 9000 });
   }
 
-  countdown(go: boolean) {
-    if (!this.ctx) return;
-    const t = this.now;
-    if (go) {
-      this.fm(880, t, 0.45, 0.16, this.sfx, { ratio: 2, index: 1.4, rev: 0.2 });
-      this.fm(1320, t, 0.4, 0.08, this.sfx, { ratio: 3, index: 1.2 });
-    } else {
-      this.tone(440, t, 0.14, "square", 0.11, this.sfx, { filter: 2200, rev: 0.08 });
-    }
-  }
-
   portal() {
     if (!this.ctx) return;
     const t = this.now;

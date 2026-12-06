@@ -156,6 +156,7 @@ export class Props {
       chute: T2.makeIconExt("chute"),
       dive: T2.makeIconExt("dive"),
       drill: T2.makeIconExt("drill"),
+      shield: T2.makeIconExt("shield"),
       box: T2.makeIconExt("box"),
       key: T2.makeIconExt("key"),
     };

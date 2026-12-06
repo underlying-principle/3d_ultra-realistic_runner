@@ -91,13 +91,15 @@ export interface TutorialInfo {
   wait: boolean;
 }
 const TUT_STEPS = ["lane", "jump", "roll", "hover", "fly"] as const;
+// Device-neutral wording: the HUD adds the per-device gesture (swipe anim on
+// touch, key chips on desktop) below this text.
 const TUT_TEXT: Record<TutKind, { title: string; text: string }> = {
   intro: { title: "WELCOME, RUNNER!", text: "You run forward automatically. Grab coins and dodge everything." },
-  lane: { title: "CHANGE LANE", text: "Swipe LEFT / RIGHT" },
-  jump: { title: "JUMP!", text: "Swipe UP" },
-  roll: { title: "SLIDE UNDER!", text: "Swipe DOWN" },
-  hover: { title: "RIFTBOARD", text: "Double-tap the screen  ·  absorbs a crash" },
-  fly: { title: "SKY FLIGHT", text: "Tap the ✈ button  ·  soar above the city! 3 free flights every run" },
+  lane: { title: "CHANGE LANE", text: "Dodge sideways into another lane" },
+  jump: { title: "JUMP!", text: "Leap over the low barriers" },
+  roll: { title: "SLIDE UNDER!", text: "Duck under the overhead beams" },
+  hover: { title: "RIFTBOARD", text: "Summon your riftboard · absorbs a crash" },
+  fly: { title: "SKY FLIGHT", text: "Launch skyward and soar above the city · 3 free flights every run" },
 };
 
 export interface GameEvents {
@@ -141,11 +143,12 @@ const TAU = Math.PI * 2;
 const MAX_COINS = 600;
 const DIVE_SPEED = 30;
 const T_UP = 0.8;
-/** soaring phase of the sky flight. Together with T_UP it is 28 s - 5x the original 5.6 s. */
-const T_DIVE = 27.2;
-/** parachute glide that ends the flight: 44 m at 2.5 m/s. Whole flight 45.6 s vs 9.1 s before. */
+/** soaring phase of the sky flight. Rebalanced from 27.2 s (a 45.6 s fully invulnerable
+ *  flight x3 per run) to ~15 s: the flight stays a spectacle but ground play remains the core loop. */
+const T_DIVE = 14.4;
+/** parachute glide that ends the flight: 44 m at 5 m/s ≈ 8.8 s (whole flight ≈ 24 s). */
 const CHUTE_ALT = 44;
-const CHUTE_FALL = 2.5;
+const CHUTE_FALL = 5;
 const DIVE_ALT = 62;
 /** seconds of flight path kept stocked ahead of the flyer */
 const DIVE_AHEAD = 6;
@@ -543,15 +546,21 @@ export class Game {
   }
 
   // ===================================================================== setup
-  private buildEnvironmentMap() {
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  private envPhase = 0;
+
+  /** reflections follow the time of day: rebuilt once per sunset / night / day phase */
+  private buildEnvironmentMap(phase = 0) {
     const pm = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     const s = new Sky();
     const tod = makeTOD();
-    sampleTOD(0, tod);
+    sampleTOD(((phase % 3) + 3) % 3, tod);
     this.applySkyUniforms(s, tod);
     envScene.add(s.mesh);
     const rt = pm.fromScene(envScene, 0.02, 0.1, 1000);
+    this.envRT?.dispose();
+    this.envRT = rt;
     this.scene.environment = rt.texture;
     this.scene.environmentIntensity = 0.9;
     pm.dispose();
@@ -960,7 +969,15 @@ export class Game {
   }
 
   enterMenu(keepWorld = false) {
+    // leftovers from the run (barriers, pits, portals) clutter the menu backdrop;
+    // keep only the terrain when keepWorld, drop all gameplay obstacles either way
     if (!keepWorld) this.clearWorld();
+    else {
+      for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
+      for (const c of this.coins) c.alive = false;
+      for (const pk of this.pickups) this.disposePickup(pk.mesh);
+      this.pickups.length = 0;
+    }
     this.speed = 0;
     this.inTunnel = false;
     this.menuT = 0;
@@ -1074,6 +1091,7 @@ export class Game {
     if (this.chunks.some((c) => c.biome !== "city" || !c.variant)) this.populateAllChunks();
     this.setWeather("none");
     this.setState("playing");
+    audio.muffle(false);
     audio.startMusic();
     this.emitHud(true);
     if (opts.tutorial) this.beginTutorial();
@@ -1122,6 +1140,7 @@ export class Game {
     if (this.state !== "over") return;
     this.doRevive(3.2);
     this.setState("playing");
+    audio.muffle(false);
     audio.startMusic();
     audio.powerup();
   }
@@ -1151,7 +1170,7 @@ export class Game {
   private clearWorld() {
     for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
     for (const c of this.coins) c.alive = false;
-    for (const pk of this.pickups) this.scene.remove(pk.mesh);
+    for (const pk of this.pickups) this.disposePickup(pk.mesh);
     this.pickups.length = 0;
     this.sparks.clear();
     this.dust.clear();
@@ -1175,7 +1194,7 @@ export class Game {
     }
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       if (this.pickups[i].z < -3) {
-        this.scene.remove(this.pickups[i].mesh);
+        this.disposePickup(this.pickups[i].mesh);
         this.pickups.splice(i, 1);
       }
     }
@@ -1501,6 +1520,25 @@ export class Game {
     return [0, 1, 2].filter((l) => !this.heldLane[l]);
   }
 
+  /**
+   * Moves parked hazards out of lanes a moving train is still sweeping when this row
+   * arrives (it would drive straight through them): the hazard is relocated to another
+   * open lane. When every lane is busy the original lane is kept (rare, and a visual
+   * overlap is better than a crash or an empty row). The free lane is never filled.
+   */
+  private unholdHazard(lanes: number[], free: number): number[] {
+    const out: number[] = [];
+    for (const l of lanes) {
+      if (!this.heldLane[l]) {
+        out.push(l);
+        continue;
+      }
+      const alt = [0, 1, 2].find((x) => x !== free && !this.heldLane[x] && !out.includes(x) && !lanes.includes(x));
+      out.push(alt !== undefined ? alt : l);
+    }
+    return out;
+  }
+
   /** `count` random lanes that may take hazards (never a moving-train corridor) */
   private pickLanes(count: number): number[] {
     return this.openLanes()
@@ -1600,7 +1638,7 @@ export class Game {
     for (let t = -span; t <= span + 0.01; t += 1.2) this.addCoin(x, 0.95 + 1.35 * (1 - (t / span) * (t / span)), zc + t);
   }
 
-  private maybePickup(lane: number, z: number, chance: number) {
+  private maybePickup(lane: number, z: number, chance: number, y = 1.2) {
     if (this.skyMode > 0 || this.tut) return;
     if (Math.random() > chance * this.mods.luck) return;
     const special = !this.forced && !this.inTunnelAhead() && this.power.jet <= 0;
@@ -1629,9 +1667,9 @@ export class Game {
       }
     }
     const mesh = this.props.makePickup(kind);
-    mesh.position.set(laneX(lane), 1.2, z);
+    mesh.position.set(laneX(lane), y, z);
     this.scene.add(mesh);
-    this.pickups.push({ kind, mesh, lane, x: laneX(lane), y: 1.2, z });
+    this.pickups.push({ kind, mesh, lane, x: laneX(lane), y, z });
   }
 
   /**
@@ -1663,7 +1701,7 @@ export class Game {
 
     // dimension portal
     const dAhead = this.distance - z0;
-    if (!this.forced && !inTun && dAhead - this.lastPortalDist > PORTAL_EVERY && this.rows > 6) {
+    if (!this.forced && !inTun && this.skyMode === 0 && dAhead - this.lastPortalDist > PORTAL_EVERY && this.rows > 6) {
       this.lastPortalDist = dAhead;
       return this.rowPortal(z0);
     }
@@ -1767,6 +1805,15 @@ export class Game {
       W.yard = 0;
       W.freightroll = 0;
     }
+    // rows that cover all three lanes have no lane to spare for a moving-train corridor:
+    // while one is being swept they would park a hazard the train then drives through
+    if (this.heldLane.some(Boolean)) {
+      W.trainwall = 0;
+      W.gate = 0;
+      W.sweeper = 0;
+      W.swing = 0;
+      W.pole = 0;
+    }
     let tot = 0;
     for (const k in W) tot += W[k];
     let r = Math.random() * tot;
@@ -1778,6 +1825,8 @@ export class Game {
         break;
       }
     }
+    // a tunnel spawned mid-flight would be clipped through on the parachute descent
+    if (type === "tunnel" && this.skyMode > 0) type = "coins";
     switch (type) {
       case "low":
         return this.rowLow(z0, d);
@@ -1944,7 +1993,7 @@ export class Game {
       this.maybePickup(lane, pkZ, 1);
     }
     for (let z = from - 2; z > from - span + 1.5; z -= 2.2) if (!give || Math.abs(z - pkZ) > 2.6) this.addCoin(x, 0.9, z);
-    if (give || d < 0.04 || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
+    if (give || d < 0.04 || this.heldLane[lane] || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
     if (Math.random() < 0.6) {
       this.addLow(lane, pkZ);
       this.coinArc(lane, pkZ);
@@ -2022,7 +2071,7 @@ export class Game {
   /** rotten planks over the track: the cracks glow, then the deck collapses into a shaft */
   private rowCrumble(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.25 + d * 0.3 ? 1 : 0);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       const o = this.addObstacle("pit", l, z0 - 4, CRUMBLE_LEN, 1.2, "crumble", () => makeCrumble(), 0, 0, 36);
       o.st = 0;
@@ -2050,7 +2099,7 @@ export class Game {
 
   private rowLow(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) this.addLow(l, z0 - 2);
     const cl = lanes[rnd(lanes.length)];
     this.coinArc(cl, z0 - 2);
@@ -2061,7 +2110,7 @@ export class Game {
 
   private rowOver(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addOver(l, z0 - 2);
       this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
@@ -2073,7 +2122,7 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.35 + d * 0.35;
-    const blocked = two ? others : [others[rnd(2)]];
+    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
     const pal = rnd(6);
     const freight = Math.random() < 0.42;
     let maxLen = 0;
@@ -2092,7 +2141,7 @@ export class Game {
       used += len;
       if (ramp) {
         for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
-        if (Math.random() < 0.5) this.maybePickup(l, zn - len / 2, 0.38);
+        if (Math.random() < 0.5) this.maybePickup(l, zn - len / 2, 0.38, TRAIN_TOP + 0.95);
       }
       maxLen = Math.max(maxLen, used);
     }
@@ -2113,7 +2162,9 @@ export class Game {
 
   /** all three lanes covered by trains: climb the ramp lane and surf the roofs */
   private rowTrainWall(z0: number) {
-    const rampLane = rnd(3);
+    const rampLane0 = rnd(3);
+    // the climb lane must not sit in a mover corridor either
+    const rampLane = this.heldLane[rampLane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? rampLane0) : rampLane0;
     const cars = 2 + rnd(3);
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
@@ -2133,7 +2184,7 @@ export class Game {
       for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
       maxLen = Math.max(maxLen, used);
     }
-    this.maybePickup(rampLane, z0 - 14, 0.5);
+    this.maybePickup(rampLane, z0 - 14, 0.5, TRAIN_TOP + 0.95);
     this.safe = rampLane;
     return maxLen + 4;
   }
@@ -2142,7 +2193,7 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = d > 0.25 && Math.random() < 0.4;
-    const blocked = two ? others : [others[rnd(2)]];
+    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
     const extra = 22;
     const sp = Math.max(this.speed, 20);
     const zs = z0 * ((sp + extra) / sp);
@@ -2159,7 +2210,7 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = d > 0.02 && Math.random() < 0.58;
-    const blocked = two ? others : [others[rnd(2)]];
+    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
     const sp = Math.max(this.speed, 20);
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
@@ -2179,7 +2230,7 @@ export class Game {
   private rowBarrels(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const lanes = d > 0.15 && Math.random() < 0.5 ? others : [others[rnd(2)]];
+    const lanes = this.unholdHazard(d > 0.15 && Math.random() < 0.5 ? others : [others[rnd(2)]], free);
     const extra = 13;
     const sp = Math.max(this.speed, 20);
     for (const l of lanes) {
@@ -2215,6 +2266,7 @@ export class Game {
 
   private rowCombo(z0: number) {
     const kinds = [0, 1, 2].map(() => rnd(3));
+    for (let l = 0; l < 3; l++) if (this.heldLane[l]) kinds[l] = 0; // never park a hazard in a mover corridor
     if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
     for (let l = 0; l < 3; l++) {
       if (kinds[l] === 1) {
@@ -2227,7 +2279,8 @@ export class Game {
   }
 
   private rowSeq(z0: number) {
-    const lane = rnd(3);
+    const lane0 = rnd(3);
+    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
     const n = 2 + rnd(2);
     const dz = Math.max(16, Math.max(this.speed, 22) * 0.95);
     for (let i = 0; i < n; i++) {
@@ -2250,7 +2303,7 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.3 + d * 0.3;
-    const blocked = two ? others : [pick(others)];
+    const blocked = this.unholdHazard(two ? others : [pick(others)], free);
     let maxLen = 0;
     for (const l of blocked) {
       const v = pick(b.blocks);
@@ -2266,7 +2319,7 @@ export class Game {
 
   private rowPit(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addPit(l, z0 - 3);
       this.coinArc(l, z0 - 3, 3.4);
@@ -2279,7 +2332,7 @@ export class Game {
 
   private rowLaser(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addLaser(l, z0 - 2, Math.random() < 0.5);
       this.coinLine(l, z0 + 1, z0 - 5, 0.9, 2.2);
@@ -2297,7 +2350,7 @@ export class Game {
 
   private rowVent(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
       this.coinArc(l, z0 - 2, 3);
@@ -2308,7 +2361,8 @@ export class Game {
   }
 
   private rowDrop(z0: number) {
-    const lane = rnd(3);
+    const lane0 = rnd(3);
+    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
     const v = pick(this.biomeAt(z0).blocks);
     const o = this.addBlock(lane, z0 - 2, v);
     o.drop = { state: 0, y: 24, vy: 0 };
@@ -2320,16 +2374,17 @@ export class Game {
   }
 
   private rowPortal(z0: number) {
-    const lane = rnd(3);
+    const lane0 = rnd(3);
+    // steering the player into a mover corridor would ambush them while they commit to the portal
+    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
     const o = this.addObstacle("portal", lane, z0 - 2, 1.4, 1.4, "portal", () => this.props.makePortal());
     o.hit = false;
-    const others = [0, 1, 2].filter((l) => l !== lane);
+    const others = this.unholdHazard([0, 1, 2].filter((l) => l !== lane), lane);
     const pal = rnd(6);
-    this.addTrain(others[0], z0 + 4, 2, pal, true, 0, Math.random() < 0.5);
-    this.addBlock(others[1], z0 - 1, pick([0, 1, 2]));
+    if (others[0] !== undefined) this.addTrain(others[0], z0 + 4, 2, pal, true, 0, Math.random() < 0.5);
+    if (others[1] !== undefined) this.addBlock(others[1], z0 - 1, pick([0, 1, 2]));
     this.coinLine(lane, z0 + 12, z0 - 1, 0.9, 1.8);
-    this.toast({ text: "RIFT DETECTED", sub: "Steer into the portal ahead!", color: "#b06aff" });
-    audio.zone();
+    // the alert fires when the portal is about to enter view (updateObstacleLogic), not here at spawn depth
     this.safe = lane;
     return 20;
   }
@@ -2349,7 +2404,7 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.4 + d * 0.3;
-    const blocked = two ? others : [pick(others)];
+    const blocked = this.unholdHazard(two ? others : [pick(others)], free);
     let maxLen = 0;
     for (const l of blocked) {
       const bus = Math.random() < 0.5;
@@ -2367,7 +2422,7 @@ export class Game {
 
   private rowCrates(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addObstacle("low", l, z0 - 2, 1.1, 1.2, "crates", () => makeCrates());
       this.coinArc(l, z0 - 2);
@@ -2379,8 +2434,10 @@ export class Game {
 
   /** concrete barriers in a zig-zag chicane */
   private rowJersey(z0: number, d: number) {
-    const a = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, 2);
-    const b = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, d > 0.2 ? 2 : 1);
+    const a0 = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, 2);
+    const a = this.unholdHazard(a0, [0, 1, 2].find((l) => !a0.includes(l))!);
+    const b0 = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, d > 0.2 ? 2 : 1);
+    const b = this.unholdHazard(b0, [0, 1, 2].find((l) => !b0.includes(l))!);
     for (const l of a) this.addObstacle("low", l, z0 - 2, 0.8, 1.2, "jersey", () => makeJersey());
     for (const l of b) this.addObstacle("low", l, z0 - 12, 0.8, 1.2, "jersey", () => makeJersey());
     const fa = [0, 1, 2].find((l) => !a.includes(l))!;
@@ -2393,7 +2450,7 @@ export class Game {
   /** overhead gantry beams: slide under */
   private rowBeam(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       this.addObstacle("over", l, z0 - 2, 0.7, 1.3, "beam", () => makeBeam());
       this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
@@ -2405,7 +2462,7 @@ export class Game {
   private rowHandcar(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const blocked = Math.random() < 0.4 + d * 0.3 ? others : [pick(others)];
+    const blocked = this.unholdHazard(Math.random() < 0.4 + d * 0.3 ? others : [pick(others)], free);
     const sp = Math.max(this.speed, 20);
     for (const l of blocked) {
       const extra = 9 + rnd(5);
@@ -2445,7 +2502,7 @@ export class Game {
   /** geyser: timed steam vents that erupt periodically, blocking the lane when active */
   private rowGeyser(z0: number, d: number) {
     const count = 1 + rnd(d > 0.2 ? 3 : 2);
-    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
     for (const l of lanes) {
       const o = this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
       o.phase = Math.random() * 3;
@@ -2482,6 +2539,7 @@ export class Game {
   /** rail-yard mix: every lane gets crates, a beam, a barrier or stays open */
   private rowYard(z0: number) {
     const kinds = [0, 1, 2].map(() => rnd(4));
+    for (let l = 0; l < 3; l++) if (this.heldLane[l]) kinds[l] = 0; // never park a hazard in a mover corridor
     if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
     for (let l = 0; l < 3; l++) {
       const k = kinds[l];
@@ -2942,6 +3000,11 @@ export class Game {
         if (beam) beam.visible = on;
         if (glow) glow.visible = on;
         if (tele) tele.visible = !on;
+        // audible toggle so the timing hazard can be read by ear as well as sight
+        if (on !== o.warned) {
+          o.warned = on;
+          if (o.z > -70 && o.z < 12) audio.laser(on);
+        }
         o.hit = o.hit && on;
       } else if (o.kind === "swing") {
         const pend = this.part(o, "pend");
@@ -2949,6 +3012,10 @@ export class Game {
       } else if (o.kind === "vent") {
         const t = (this.time + o.phase) % 3.0;
         const on = t < 1.1;
+        if (on && !o.warned) {
+          o.warned = true;
+          if (o.z > -70 && o.z < 12) audio.vent();
+        } else if (!on) o.warned = false;
         o.data = on ? 1 : 0;
         const slots = o.mesh.children.filter((c) => c.name === "slot");
         const pulse = t > 2.4 ? 0.6 + 0.4 * Math.sin(this.time * 30) : on ? 1 : 0.15;
@@ -2982,12 +3049,23 @@ export class Game {
         const r2 = this.part(o, "ring2");
         if (r1) r1.rotation.z -= dt * 0.8;
         if (r2) r2.rotation.z += dt * 1.6;
-        if (!o.hit && Math.abs(p.x - laneX(o.lane)) < 1.5 && o.z - o.len / 2 < 0.3 && o.z + o.len / 2 > -0.3 && p.y < 4.6 && this.skyMode === 0) {
+        // alert only once the portal is close enough to actually see and act on
+        // (firing at spawn depth, ~220 m out, warned the player long before anything was visible)
+        if (!o.warned && o.z > -150) {
+          o.warned = true;
+          if (this.state === "playing") {
+            this.toast({ text: "RIFT DETECTED", sub: "Steer into the portal ahead!", color: "#b06aff" });
+            audio.zone();
+          }
+        }
+        // the warp itself is gameplay-only: never trigger during the rewind cinematic or the menu
+        if (this.state === "playing" && !o.hit && Math.abs(p.x - laneX(o.lane)) < 1.5 && o.z - o.len / 2 < 0.3 && o.z + o.len / 2 > -0.3 && p.y < 4.6 && this.skyMode === 0) {
           o.hit = true;
           this.enterRift();
         }
       } else if (o.kind === "gate") {
-        if (!o.hit && o.z > 0) {
+        // zone banner only while actually running: rewind and menu must not re-trigger it
+        if (this.state === "playing" && !o.hit && o.z > 0) {
           o.hit = true;
           this.zoneId = o.label;
           this.toast({ text: BIOMES[o.label].name, sub: "NEW ZONE", color: "#ffd23b", big: true });
@@ -3083,7 +3161,7 @@ export class Game {
       if (o.drop) {
         const dr = o.drop;
         const mark = this.part(o, "mark") as THREE.Mesh | undefined;
-        if (dr.state === 0 && o.z > -Math.max(46, this.speed * 1.9)) {
+        if (dr.state === 0 && this.state === "playing" && o.z > -Math.max(46, this.speed * 1.9)) {
           dr.state = 1;
           o.mesh.visible = true;
           this.releaseDrop(o);
@@ -3293,6 +3371,7 @@ export class Game {
     this.runner.jet.visible = false;
     audio.crash();
     audio.stopMusic();
+    audio.muffle(true);
     audio.setWind(0, false);
     navigator.vibrate?.(220);
     const p = this.player;
@@ -3447,7 +3526,7 @@ export class Game {
       if (ring) ring.rotation.set(this.time * 1.5, this.time * 2.1, 0);
       if (ring2) ring2.rotation.set(this.time * 1.1, this.time * 1.3 + 1, 0);
       if (pk.z > 18 || pk.z < -245) {
-        this.scene.remove(pk.mesh);
+        this.disposePickup(pk.mesh);
         this.pickups.splice(i, 1);
         continue;
       }
@@ -3457,11 +3536,21 @@ export class Game {
           const a = Math.random() * Math.PI * 2;
           this.sparks.spawn(pk.mesh.position.x, pk.mesh.position.y, pk.z, Math.cos(a) * 3, Math.random() * 3 + 1, Math.sin(a) * 3, 0.7, 1.8, 1.8, 1.8, 2);
         }
-        this.scene.remove(pk.mesh);
+        this.disposePickup(pk.mesh);
         this.pickups.splice(i, 1);
       }
     }
     void dt;
+  }
+
+  private disposePickup(mesh: THREE.Object3D) {
+    mesh.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const mm of mats) (mm as THREE.Material).dispose();
+    });
+    this.scene.remove(mesh);
   }
 
   private activate(kind: PickupKind) {
@@ -3604,6 +3693,8 @@ export class Game {
   private spawnWeather(dt: number) {
     const k = this.weatherKind;
     if (k === "none") return;
+    // precipitation stays outside the tunnel shell
+    if (this.inTunnel && (k === "rain" || k === "snow" || k === "storm")) return;
     // storm lightning: periodic screen flash + shake
     if (k === "storm") {
       this.lightningT -= dt;
@@ -3642,6 +3733,12 @@ export class Game {
     }
     const t = this.tod;
     sampleTOD(this.todCycle, t);
+    // refresh the reflection map when the day phase rolls over (three rebuilds per full cycle)
+    const ph = Math.floor(this.todCycle + 0.5);
+    if (ph !== this.envPhase) {
+      this.envPhase = ph;
+      this.buildEnvironmentMap(ph);
+    }
 
     // zone / biome blending target
     const id = this.forced ?? (this.state === "menu" || this.state === "over" ? this.menuZone : this.zoneId);

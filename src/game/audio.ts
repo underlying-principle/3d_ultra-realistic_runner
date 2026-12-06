@@ -294,13 +294,6 @@ export class AudioEngine extends SynthEngine {
     this.play("conf1", { vol: 0.6, delay: 0.1 });
   }
 
-  countdown(go: boolean) {
-    if (go) {
-      if (!this.play("conf2", { vol: 0.8, rate: 1.1 })) return super.countdown(go);
-      this.play("max3", { vol: 0.4, delay: 0.03 });
-    } else if (!this.play("select3", { vol: 0.7, rate: 0.9 })) super.countdown(go);
-  }
-
   portal() {
     if (!this.play("tele2", { vol: 0.75, rev: 0.3 })) return super.portal();
     this.play("weird3", { vol: 0.35, rate: 0.8, delay: 0.1 });
@@ -439,7 +432,7 @@ export class AudioEngine extends SynthEngine {
     const sorted = list.slice().sort((a, b) => Math.abs(a.z) - Math.abs(b.z)).slice(0, this.trainVoices.length);
     this.trainVoices.forEach((tv, i) => {
       const d = sorted[i];
-      if (!d) {
+      if (!d || !Number.isFinite(d.z) || !Number.isFinite(d.x) || !Number.isFinite(d.v) || !Number.isFinite(d.len)) {
         tv.gain.gain.setTargetAtTime(0, t, 0.12);
         return;
       }
@@ -450,6 +443,10 @@ export class AudioEngine extends SynthEngine {
       const approaching = d.z < 0;
       const pass = clamp(1 - edge / 6, 0, 1);
       const doppler = (approaching ? 1 : -1) * clamp(d.v / 70, 0, 1) * 0.22 * (1 - pass * 0.6);
+      if (!Number.isFinite(loud) || !Number.isFinite(doppler) || !Number.isFinite(near)) {
+        tv.gain.gain.setTargetAtTime(0, t, 0.12);
+        return;
+      }
       tv.gain.gain.setTargetAtTime(loud, t, 0.08);
       tv.src.playbackRate.setTargetAtTime(clamp(1 + doppler, 0.6, 1.4), t, 0.1);
       tv.lp.frequency.setTargetAtTime(500 + near * near * 6500, t, 0.1);

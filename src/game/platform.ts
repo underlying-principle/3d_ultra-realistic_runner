@@ -36,8 +36,6 @@ export interface SaveData {
   view: "chase" | "fps" | "action";
   tod: "auto" | "day" | "sunset" | "night";
   totalDistance: number;
-  boxes: number;
-  seenIntro: boolean;
 }
 
 const KEY = "rail_runner_save_v1";
@@ -68,8 +66,6 @@ export const defaultSave = (): SaveData => ({
   view: "chase",
   tod: "auto",
   totalDistance: 0,
-  boxes: 0,
-  seenIntro: false,
 });
 
 let bridgeReady = false;
@@ -135,13 +131,18 @@ export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
 
 export function persistSave(data: SaveData) {
   const raw = JSON.stringify(data);
-  try {
-    localStorage.setItem(KEY, raw);
-  } catch {
-    /* ignore */
+  // Playgama requirement: saves go through Bridge storage on the portal;
+  // localStorage is only the fallback for local / offline play
+  if (bridge()?.storage) {
+    try {
+      bridge().storage.set(KEY, raw);
+    } catch {
+      /* ignore */
+    }
+    return;
   }
   try {
-    bridge()?.storage?.set(KEY, raw);
+    localStorage.setItem(KEY, raw);
   } catch {
     /* ignore */
   }
@@ -261,7 +262,6 @@ export function bindPlatformEvents(h: { onAudio: (enabled: boolean) => void; onP
   if (!b?.platform) return;
   try {
     if (b.platform.isAudioEnabled === false) h.onAudio(false);
-    if (b.platform.isPaused === true) h.onPause(true);
     b.platform.on?.(b.EVENT_NAME.AUDIO_STATE_CHANGED, (enabled: boolean) => h.onAudio(!!enabled));
     b.platform.on?.(b.EVENT_NAME.PAUSE_STATE_CHANGED, (paused: boolean) => h.onPause(!!paused));
   } catch {

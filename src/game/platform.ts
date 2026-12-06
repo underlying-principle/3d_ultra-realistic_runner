@@ -92,6 +92,15 @@ export async function initPlatform(): Promise<void> {
   }
 }
 
+/** report asset-loading progress to the platform UI (Playgama required step) */
+export function setLoadingProgress(pct: number) {
+  try {
+    bridge()?.setGameLoadingProgress?.(Math.max(0, Math.min(100, Math.round(pct))));
+  } catch {
+    /* ignore */
+  }
+}
+
 export function loadSave(): SaveData {
   let data = defaultSave();
   try {

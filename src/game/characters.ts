@@ -50,7 +50,7 @@ export const SKINS: SkinDef[] = [
   { name: "BOLT", body: { h: 1.12, spine: 1.3, head: 0.9, legs: 0.96, arms: 1.2 }, model: "soldier", title: "Combat Bot", price: 2200, hoodie: 0x9aa4b4, pants: 0x4b5260, skin: 0xb9c3d1, cap: 0x4b5260, shoes: 0x2a2f38, accent: 0x35ffa8, pack: 0x394050, hat: "robot", metal: true, perk: "Starts every run with a shield", mods: { shield: 1 } },
   { name: "REX", body: { h: 0.92, spine: 1.2, head: 1.1, legs: 0.86, arms: 0.9 }, model: "male", title: "Dino Dash", price: 2600, hoodie: 0x3fae4f, pants: 0x2b7a38, skin: 0x7fd08a, cap: 0x3fae4f, shoes: 0xffd23b, accent: 0xffd23b, pack: 0x2b7a38, hat: "hood", extras: ["dinoback", "tail"], perk: "Train-roof score x1.5 · coins +10%", mods: { surfer: 1.5, coin: 1.1 } },
   { name: "LUNA", body: { h: 0.9, spine: 0.9, head: 1.1, legs: 1.02, arms: 0.95 }, model: "female", title: "Night Cat", price: 3000, hoodie: 0x2b2f6e, pants: 0x1a1a3a, skin: 0xe8c3a2, cap: 0x2b2f6e, shoes: 0xff6fe0, accent: 0xff6fe0, pack: 0x35e0ff, hat: "catears", extras: ["tail"], perk: "+35% score at night · luckier pickups", mods: { night: 1.35, luck: 1.2 } },
-  { name: "SIR RAIL", body: { h: 1.08, spine: 1.22, head: 0.92, legs: 1.0, arms: 1.1 }, model: "soldier", title: "Iron Knight", price: 3600, hoodie: 0x8e98a8, pants: 0x5a6270, skin: 0xe0b48c, cap: 0x8e98a8, shoes: 0x3a3f4a, accent: 0xd4262e, pack: 0x5a6270, hat: "knight", extras: ["cape", "pauldrons"], metal: true, perk: "Hoverboards last 50% longer", mods: { hover: 1.5 } },
+  { name: "SIR RAIL", body: { h: 1.08, spine: 1.22, head: 0.92, legs: 1.0, arms: 1.1 }, model: "soldier", title: "Iron Knight", price: 3600, hoodie: 0x8e98a8, pants: 0x5a6270, skin: 0xe0b48c, cap: 0x8e98a8, shoes: 0x3a3f4a, accent: 0xd4262e, pack: 0x5a6270, hat: "knight", extras: ["cape", "pauldrons"], metal: true, perk: "Riftboards last 50% longer", mods: { hover: 1.5 } },
   { name: "RIOT", body: { h: 1.02, spine: 0.95, head: 1.0, legs: 1.06, arms: 1.1 }, model: "male", title: "Punk Rocker", price: 4200, hoodie: 0x1a1a1f, pants: 0x4a1a1a, skin: 0xcf9a72, cap: 0x1a1a1f, shoes: 0xe8e8e8, accent: 0xb6ff2a, pack: 0x2b2b30, hat: "mohawk", extras: ["shoulders"], perk: "x2 multiplier lasts 50% longer", mods: { x2: 1.5, score: 1.1 } },
   { name: "RA", body: { h: 0.98, spine: 1.15, head: 1.04, legs: 0.94, arms: 0.98 }, model: "male", title: "Pharaoh", price: 5000, hoodie: 0xf1e3b8, pants: 0xe9d6a0, skin: 0x9a643f, cap: 0xffc933, shoes: 0xc99a2e, accent: 0x1fb6d4, pack: 0xc99a2e, hat: "pharaoh", extras: ["collar", "cape"], perk: "Coins +25% · Drill lasts 40% longer", mods: { coin: 1.25, drill: 1.4 } },
   { name: "SPECTRE", body: { h: 1.08, spine: 0.88, head: 1.0, legs: 1.14, arms: 1.15 }, model: "female", title: "Rift Ghost", price: 6500, hoodie: 0x5ad7ff, pants: 0x2f7fb0, skin: 0xa9ecff, cap: 0x5ad7ff, shoes: 0xbff3ff, accent: 0xffffff, pack: 0x7fe3ff, hat: "hood", ghost: true, perk: "1 free revive per run · Rift +50%", mods: { revive: 1, rift: 1.5 } },
@@ -63,17 +63,18 @@ export const SKINS: SkinDef[] = [
 ];
 
 export const GUARD_SKIN: SkinDef = {
-  name: "GUARD",
+  // the pursuer reads as a rift warden, not a transit cop
+  name: "WARDEN",
   model: "soldier",
   title: "",
   price: 0,
-  hoodie: 0x1c2b4d,
-  pants: 0x151c30,
-  skin: 0xd9a77c,
-  cap: 0x1c2b4d,
-  shoes: 0x111111,
-  accent: 0xd7ff3b,
-  pack: 0xd7ff3b,
+  hoodie: 0x3a1a6e,
+  pants: 0x221040,
+  skin: 0xbfa8d6,
+  cap: 0x2a1250,
+  shoes: 0x140a20,
+  accent: 0xb06aff,
+  pack: 0xb06aff,
   perk: "",
   mods: {},
 };

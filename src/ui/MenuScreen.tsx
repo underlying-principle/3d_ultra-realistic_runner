@@ -191,11 +191,11 @@ export default function MenuScreen(p: Props) {
 
   // ---------------------------------------------------------------- boards tab
   const boards = (
-    <Sheet title="HOVERBOARDS" onBack={back} landscape={landscape}>
+    <Sheet title="RIFTBOARDS" onBack={back} landscape={landscape}>
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between rounded-2xl bg-black/30 p-3">
           <div className="flex items-center gap-2 text-xl font-black">🛹 x{save.boards}</div>
-          <div className="text-[11px] font-bold text-white/70">Double-tap the screen or press H while running</div>
+          <div className="text-[11px] font-bold text-white/70">Double-tap the screen while running</div>
         </div>
         {BOARDS.map((b, i) => {
           const own = save.ownedBoards.includes(i);
@@ -452,7 +452,8 @@ export default function MenuScreen(p: Props) {
       <div className={`flex flex-col ${landscape ? "w-[50%] items-start gap-4 pl-2" : "items-center gap-2"}`} style={landscape && sc < 1 ? { transform: `scale(${sc})`, transformOrigin: "left center", width: `${50 / sc}%` } : undefined}>
         <div className={`title-font logo-grad leading-none ${landscape ? "text-left text-7xl" : "text-center text-5xl"}`} style={{ transform: "rotate(-3deg)" }}>
           RAIL
-          <br className={landscape ? "" : "hidden"} /> <span className={landscape ? "" : "ml-2"}>RUNNER</span>
+          <br className={landscape ? "" : "hidden"} /> <span className={landscape ? "" : "ml-2"}>RUNNER</span>{" "}
+          <span className="align-super text-[0.38em] tracking-widest">3D</span>
         </div>
         <div className="rounded-full bg-black/40 px-4 py-1 text-[10px] font-bold tracking-[0.3em] text-white/90 sm:text-xs">DIMENSION BREAK</div>
         {landscape && (

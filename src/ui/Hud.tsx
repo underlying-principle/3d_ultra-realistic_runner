@@ -1,6 +1,9 @@
 import type { HudData, TutorialInfo, ViewMode } from "../game/Game";
 import { Coin, EyeIcon, IconBtn, PauseIcon } from "./common";
 
+/** touch-first device: on-screen buttons and keyboard hints follow it (Playgama 1.4.7 / 1.5.4) */
+const COARSE = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
+
 export interface ToastItem {
   id: number;
   text: string;
@@ -14,7 +17,7 @@ const POWER_META: Array<{ key: keyof HudData; label: string; color: string }> = 
   { key: "drill", label: "UNDERGROUND", color: "#ffb52b" },
   { key: "dive", label: "SKY DIVE", color: "#7fd8ff" },
   { key: "chute", label: "PARACHUTE", color: "#ff6a6a" },
-  { key: "hover", label: "HOVERBOARD", color: "#35e0ff" },
+  { key: "hover", label: "RIFTBOARD", color: "#35e0ff" },
   { key: "jet", label: "JETPACK", color: "#ffb52b" },
   { key: "magnet", label: "MAGNET", color: "#ff3b4a" },
   { key: "x2", label: "SCORE x2", color: "#ffd23b" },
@@ -133,7 +136,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
         </div>
       )}
 
-      {hud.caught && playing && <div className="absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-red-600/90 px-4 py-1 text-xs font-black tracking-widest shadow-lg">GUARD IS ON YOUR TAIL!</div>}
+      {hud.caught && playing && <div className="absolute left-1/2 top-[11%] -translate-x-1/2 rounded-full bg-purple-700/90 px-4 py-1 text-xs font-black tracking-widest shadow-lg">THE WARDEN IS CLOSING IN!</div>}
 
       {/* toasts */}
       <div className="absolute inset-x-0 top-[22%] flex flex-col items-center gap-1.5">
@@ -148,7 +151,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
       </div>
 
       {/* sky flight button (3 free per run) */}
-      {playing && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
+      {playing && COARSE && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
         <div className="pointer-events-auto absolute bottom-[calc(7%+88px)] right-3 sm:bottom-[calc(8%+88px)]">
           <button onClick={onFly} aria-label="Sky flight" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "fly" ? "ring-ping btn-orange pulse" : hud.sky > 0 ? "btn-orange" : "btn-glass opacity-60"}`}>
             ✈️
@@ -157,8 +160,8 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
         </div>
       )}
 
-      {/* hoverboard button — works on the ground and while sky-flying */}
-      {!hoverOn && playing && hud.jet <= 0 && (
+      {/* riftboard button — works on the ground and while sky-flying */}
+      {!hoverOn && playing && COARSE && hud.jet <= 0 && (
         <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
           <button onClick={onHover} className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
             🛹
@@ -199,7 +202,7 @@ function TutorialCard({ t, onSkip }: { t: TutorialInfo; onSkip: () => void }) {
               </span>
             </div>
             <span className="text-[12px] font-bold leading-tight text-white/90">{t.text}</span>
-            {g.keys.length > 0 && (
+            {!COARSE && g.keys.length > 0 && (
               <div className="flex flex-wrap gap-1">
                 {g.keys.map((k) => (
                   <span key={k} className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black tracking-wider">

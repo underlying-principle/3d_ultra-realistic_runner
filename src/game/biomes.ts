@@ -6,7 +6,7 @@ import * as T2 from "./textures2";
 import * as TX from "./textures";
 
 type Rand = () => number;
-export type Weather = "none" | "snow" | "rain" | "dust" | "motes" | "embers";
+export type Weather = "none" | "snow" | "rain" | "dust" | "motes" | "embers" | "leaves" | "storm";
 
 export interface BiomeInfo {
   id: string;
@@ -34,9 +34,11 @@ export const BIOMES: Record<string, BiomeInfo> = {
   sky: { id: "sky", name: "SKY RAIL", fog: 0xe3ecff, fogK: 0.6, blocks: [0, 5, 7], lows: [0, 1, 6], overs: [4, 0], tunnel: 2, weather: "none", dark: 0, sky: { top: 0x1f64d0, mid: 0x8cc8ff, hor: 0xf5f9ff, k: 0.6 } },
   mine: { id: "mine", name: "THE UNDERGROUND", fog: 0x120a1c, fogK: 0.9, blocks: [6, 3, 5], lows: [6, 3, 5], overs: [1, 2], tunnel: 1, weather: "embers", dark: 0.7, sky: { top: 0x040208, mid: 0x0a0612, hor: 0x120a1c, k: 1, keepNight: true }, camMax: 5.4 },
   rift: { id: "rift", name: "THE RIFT", fog: 0x2a0f5a, fogK: 0.85, blocks: [7, 4, 3], lows: [6, 6, 3], overs: [4, 4], tunnel: 2, weather: "motes", dark: 0.15, sky: { top: 0x10043a, mid: 0x5a1fb0, hor: 0xff4fd0, k: 0.92, keepNight: true } },
+  autumn: { id: "autumn", name: "AUTUMN VALE", fog: 0xd4956a, fogK: 0.5, blocks: [3, 5, 2], lows: [2, 3, 5], overs: [2, 1], tunnel: 1, weather: "leaves", dark: 0, sky: { top: 0x3a6ab0, mid: 0xd4956a, hor: 0xf0c090, k: 0.45 } },
+  storm: { id: "storm", name: "STORM COAST", fog: 0x4a5a6a, fogK: 0.65, blocks: [0, 1, 2, 5], lows: [0, 5, 1], overs: [1, 0], tunnel: 0, weather: "storm", dark: 0.2, sky: { top: 0x1a2a3a, mid: 0x3a4a5a, hor: 0x5a6a7a, k: 0.6 } },
 };
 
-export const ZONES = ["city", "desert", "harbor", "snow", "jungle", "neon", "bridge", "sky"];
+export const ZONES = ["city", "desert", "harbor", "snow", "jungle", "neon", "bridge", "sky", "autumn", "storm"];
 export const ZONE_LEN = 1100;
 
 const col = (c: number) => new THREE.Color(c);
@@ -324,6 +326,10 @@ export class World {
         return this.mine(decor, r, n);
       case "rift":
         return this.rift(decor, r, n);
+      case "autumn":
+        return this.autumn(decor, r, n);
+      case "storm":
+        return this.stormCoast(decor, r, n);
     }
   }
 
@@ -722,6 +728,77 @@ export class World {
       this.sprite(decor, 0xb06aff, s * 4, x, y + s * 0.6, z, 0.35);
     }
     for (let i = 0; i < 3; i++) this.sprite(decor, [0xff4fd0, 0x35e0ff, 0x8a5aff][i], 60 + r() * 60, (r() - 0.5) * 220, 20 + r() * 50, (r() - 0.5) * CHUNK_LEN - 40, 0.25);
+  }
+
+  private autumn(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // orange / gold trees with falling leaves
+    this.scatter(r, n(8), 6.5, 32, (x, z) => {
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.4, 5 + r() * 3, 8), this.p.matBark);
+      const h = 5 + r() * 3;
+      trunk.position.set(x, h / 2, z);
+      trunk.castShadow = true;
+      decor.add(trunk);
+      const cols = [0xd4691e, 0xc94020, 0xe8a020, 0xb85c10];
+      const leafMat = new THREE.MeshStandardMaterial({ color: cols[Math.floor(r() * cols.length)], roughness: 0.8 });
+      for (let i = 0; i < 3; i++) {
+        const s = new THREE.SphereGeometry(1.4 + r() * 0.8, 10, 8);
+        s.scale(1.2, 0.85, 1.2);
+        const lm = new THREE.Mesh(s, leafMat);
+        lm.position.set(x + (r() - 0.5) * 1.5, h + i * 1.2, z + (r() - 0.5) * 1.5);
+        lm.castShadow = true;
+        decor.add(lm);
+      }
+    });
+    // rolling hills
+    for (const side of [-1, 1]) {
+      const rad = 18 + r() * 20;
+      const hill = new THREE.Mesh(new THREE.SphereGeometry(rad, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x6a8a3a, roughness: 1 }));
+      hill.position.set(side * (40 + r() * 40), -rad * 0.3, (r() - 0.5) * CHUNK_LEN);
+      decor.add(hill);
+    }
+    // hay bales
+    this.scatter(r, n(3), 7, 16, (x, z) => {
+      const hay = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 1.2, 12), new THREE.MeshStandardMaterial({ color: 0xc9a040, roughness: 0.9 }));
+      hay.rotation.z = Math.PI / 2;
+      hay.position.set(x, 0.8, z);
+      hay.castShadow = true;
+      decor.add(hay);
+    });
+  }
+
+  private stormCoast(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // dark rocky coastline with crashing waves
+    this.plane(decor, this.matWater, 120, 0, -1.8, 0);
+    for (const side of [-1, 1]) {
+      const quay = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, CHUNK_LEN), this.a.matConcreteDark);
+      quay.position.set(side * 14, -0.9, 0);
+      decor.add(quay);
+      // jagged rocks
+      for (let i = 0; i < n(4); i++) {
+        const rk = new THREE.Mesh(this.memo("rockS", () => new THREE.DodecahedronGeometry(1, 1)), this.p.matRock);
+        const s = 1.5 + r() * 3;
+        rk.scale.set(s * 1.4, s, s * 1.2);
+        rk.position.set(side * (18 + r() * 30), s * 0.3 - 1, (r() - 0.5) * CHUNK_LEN);
+        rk.rotation.set(r(), r() * 6, r());
+        rk.castShadow = true;
+        decor.add(rk);
+      }
+      // broken lighthouse / tower
+      if (r() < 0.4) {
+        const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 2.2, 14, 8), this.a.matConcrete);
+        tower.position.set(side * (22 + r() * 10), 5, (r() - 0.5) * 20);
+        tower.castShadow = true;
+        decor.add(tower);
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.6, 10, 8), this.a.lampMat);
+        lamp.position.set(side * (22 + r() * 10), 12.5, (r() - 0.5) * 20);
+        decor.add(lamp);
+        this.sprite(decor, 0xffd9a0, 6, side * (22 + r() * 10), 12.5, (r() - 0.5) * 20, 0.6);
+      }
+    }
+    // distant storm clouds (dark sprites)
+    for (let i = 0; i < n(5); i++) {
+      this.sprite(decor, 0x2a3a4a, 50 + r() * 60, (r() - 0.5) * 140, 25 + r() * 40, (r() - 0.5) * CHUNK_LEN, 0.4 + r() * 0.2);
+    }
   }
 
   // tunnel / cavern helper for Game (enclosed look uses TUNNEL consts)

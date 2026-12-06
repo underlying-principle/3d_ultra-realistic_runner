@@ -12,6 +12,7 @@ import {
   levelFailed,
   initPlatform,
   loadRemoteSave,
+  setLoadingProgress,
   loadSave,
   persistSave,
   rewardedSupported,
@@ -132,9 +133,12 @@ export default function App() {
     let game: Game | null = null;
     const boot = window.setTimeout(async () => {
       const local = loadSave();
+      await initPlatform();
+      setLoadingProgress(8);
       try {
         await preloadAvatars();
         if (disposed) return;
+        setLoadingProgress(35);
         game = new Game(
           mountRef.current!,
           {
@@ -186,7 +190,7 @@ export default function App() {
       gameRef.current = game;
       (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
       setReady(true);
-      await initPlatform();
+      setLoadingProgress(75);
       bindPlatformEvents({
         onAudio: (enabled) => audio.setPlatformMuted(!enabled),
         onPause: (paused) => {
@@ -208,6 +212,7 @@ export default function App() {
         game.setBoardSkin(merged.boardSkin);
         game.setMods(modsFor(merged));
       }
+      setLoadingProgress(100);
       gameReady();
     }, 60);
     return () => {
@@ -385,10 +390,11 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = stateRef.current;
-      if ((e.code === "Escape" || e.code === "KeyP") && s === "playing") {
+      // Esc is reserved by the browser for exiting full screen (Playgama 1.5.2) — pause is P only
+      if (e.code === "KeyP" && s === "playing") {
         gameRef.current?.pause();
         e.preventDefault();
-      } else if ((e.code === "Escape" || e.code === "KeyP") && s === "paused") {
+      } else if (e.code === "KeyP" && s === "paused") {
         gameRef.current?.resume();
         e.preventDefault();
       } else if (e.code === "Enter" && s === "menu" && !adBusy && !reward) {
@@ -414,7 +420,7 @@ export default function App() {
       {/* ------------------------------------------------ loading */}
       {!ready && !webglError && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-[radial-gradient(ellipse_at_center,#2a1f5c,#0b1020)]">
-          <div className="title-font logo-grad text-6xl sm:text-7xl">RAIL RUNNER</div>
+          <div className="title-font logo-grad px-4 text-center text-5xl sm:text-6xl">RAIL RUNNER 3D</div>
           <div className="h-2 w-56 overflow-hidden rounded-full bg-white/15">
             <div className="h-full w-1/3 rounded-full bg-gradient-to-r from-yellow-300 to-orange-500" style={{ animation: "loader 1.1s ease-in-out infinite" }} />
           </div>
@@ -423,7 +429,7 @@ export default function App() {
       )}
       {webglError && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#0b1020] p-8 text-center">
-          <div className="title-font logo-grad text-5xl">RAIL RUNNER</div>
+          <div className="title-font logo-grad text-4xl sm:text-5xl">RAIL RUNNER 3D</div>
           <p className="max-w-md text-white/80">WebGL is required to play this game. Please enable hardware acceleration or try another browser.</p>
         </div>
       )}
@@ -513,8 +519,11 @@ export default function App() {
       {/* ------------------------------------------------ game over */}
       {ready && state === "over" && result && (
         <div className="safe-pad absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-gradient-to-b from-black/30 via-black/10 to-black/70 fade-in">
-          <div className="panel pop-in my-auto flex w-[min(92vw,440px)] flex-col items-center gap-2.5 rounded-[2rem] p-4 sm:p-5">
-            <div className="title-font text-4xl text-white stroke-text sm:text-5xl">{result.newBest ? "NEW RECORD!" : "BUSTED!"}</div>
+          <div className="panel pop-in relative my-auto flex w-[min(92vw,440px)] flex-col items-center gap-2.5 rounded-[2rem] p-4 sm:p-5">
+            <button onClick={toMenu} aria-label="Close" className="absolute right-2.5 top-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg font-black text-white/85 ring-1 ring-white/25 active:scale-95">
+              ✕
+            </button>
+            <div className="title-font text-4xl text-white stroke-text sm:text-5xl">{result.newBest ? "NEW RECORD!" : "DERAILED!"}</div>
             <div className="flex w-full flex-col items-center rounded-2xl bg-black/35 py-2.5">
               <div className="text-[11px] font-extrabold tracking-[0.3em] text-white/70">SCORE</div>
               <div className="title-font logo-grad text-6xl tabular-nums leading-none">{result.score.toLocaleString()}</div>

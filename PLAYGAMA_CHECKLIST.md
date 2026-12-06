@@ -10,3 +10,9 @@
   platform `AUDIO_STATE_CHANGED` (initial value `isAudioEnabled` is applied at start). All reasons are tracked in `audio.hold()`.
 - Interstitials: requested at natural pauses (every replay from the game-over screen); the Bridge enforces spacing. Rewarded ad is opt-in.
 - No external resources, no analytics, no sign-in.
+- Esc is never bound (Playgama 1.5.2): pause is P or the HUD button.
+- Loading progress is reported via `bridge.setGameLoadingProgress` (8/35/75/100 during boot).
+- Pop-ups carry a close ✕: game-over panel and reward modal (1.6.5).
+- On-screen fly/board buttons and tutorial key hints render only on touch-first devices (`pointer: coarse`) (1.4.7 / 1.5.4).
+- Identity pass: boards are "Riftboard", the pursuer is the purple Rift Warden, game over says "DERAILED!", collectibles are gold shards. Canonical title "Rail Runner 3D" in the menu, loading screen and page title.
+- Debug globals (`__rr`, `__rrDrive`) are present for the headless test harness; they expose no player data and do not affect gameplay.

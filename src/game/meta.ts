@@ -25,7 +25,7 @@ export const CARDS: CardDef[] = [
   { id: "boots", name: "Spring Heels", rarity: "common", icon: "👟", desc: (l) => `Sneakers last +${pct(0.15 * l)}`, mods: (l) => ({ boots: 1 + 0.15 * l }) },
   { id: "jet", name: "Jet Engineer", rarity: "rare", icon: "🚀", desc: (l) => `Jetpack lasts +${pct(0.12 * l)}`, mods: (l) => ({ jet: 1 + 0.12 * l }) },
   { id: "luck", name: "Lucky Charm", rarity: "rare", icon: "🍀", desc: (l) => `Pickups spawn +${pct(0.2 * l)} more`, mods: (l) => ({ luck: 1 + 0.2 * l }) },
-  { id: "hover", name: "Hover Pro", rarity: "rare", icon: "🛹", desc: (l) => `Hoverboards last +${pct(0.2 * l)}`, mods: (l) => ({ hover: 1 + 0.2 * l }) },
+  { id: "hover", name: "Riftboard Pro", rarity: "rare", icon: "🛹", desc: (l) => `Riftboards last +${pct(0.2 * l)}`, mods: (l) => ({ hover: 1 + 0.2 * l }) },
   { id: "sky", name: "Sky Pilot", rarity: "rare", icon: "🪂", desc: (l) => `Sky Dive coins +${pct(0.25 * l)}`, mods: (l) => ({ sky: 1 + 0.25 * l }) },
   { id: "head", name: "Rocket Start", rarity: "rare", icon: "🏁", desc: (l) => `Head Start +${(0.5 * l).toFixed(1)}s`, mods: (l) => ({ head: 0.5 * l }) },
   { id: "owl", name: "Night Owl", rarity: "rare", icon: "🦉", desc: (l) => `Score +${pct(0.1 * l)} at night`, mods: (l) => ({ night: 1 + 0.1 * l }) },
@@ -123,8 +123,8 @@ export interface ShopItem {
   grant: Partial<Pick<SaveData, "boards" | "headstarts" | "keys">> & { box?: number };
 }
 export const SHOP: ShopItem[] = [
-  { id: "board1", name: "Hoverboard", icon: "🛹", price: 300, blurb: "Crash shield · ride 30s", grant: { boards: 1 } },
-  { id: "board5", name: "Hoverboard x5", icon: "🛹", price: 1200, blurb: "Save 20%", grant: { boards: 5 } },
+  { id: "board1", name: "Riftboard", icon: "🛹", price: 300, blurb: "Crash shield · ride 30s", grant: { boards: 1 } },
+  { id: "board5", name: "Riftboard x5", icon: "🛹", price: 1200, blurb: "Save 20%", grant: { boards: 5 } },
   { id: "head1", name: "Head Start", icon: "🚀", price: 250, blurb: "Rocket launch at start", grant: { headstarts: 1 } },
   { id: "head5", name: "Head Start x5", icon: "🚀", price: 1000, blurb: "Save 20%", grant: { headstarts: 5 } },
   { id: "key1", name: "Key", icon: "🔑", price: 700, blurb: "Continue after a crash", grant: { keys: 1 } },
@@ -141,7 +141,7 @@ export function rollBox(): Reward {
     return { kind: "coins", amount: a, label: `${a} Coins`, icon: "🪙" };
   }
   if (r < 0.55) return { kind: "keys", amount: 1, label: "1 Key", icon: "🔑" };
-  if (r < 0.7) return { kind: "boards", amount: 1, label: "Hoverboard", icon: "🛹" };
+  if (r < 0.7) return { kind: "boards", amount: 1, label: "Riftboard", icon: "🛹" };
   if (r < 0.82) return { kind: "headstarts", amount: 1, label: "Head Start", icon: "🚀" };
   const id = rollCard(Math.random() < 0.2 ? "rare" : "common");
   return { kind: "card", amount: 1, id, label: cardById(id).name, icon: cardById(id).icon };
@@ -180,7 +180,7 @@ export const MISSION_TPLS: MissionTpl[] = [
   { id: "roll", text: (n) => `Roll ${n} times`, stat: "rolls", base: 30, mode: "sum", icon: "🌀" },
   { id: "near", text: (n) => `Pull off ${n} near-misses`, stat: "near", base: 12, mode: "sum", icon: "😮" },
   { id: "roof", text: (n) => `Surf train roofs for ${n}s`, stat: "roof", base: 25, mode: "sum", icon: "🚆" },
-  { id: "hover", text: (n) => `Ride a hoverboard ${n} time${n > 1 ? "s" : ""}`, stat: "hover", base: 2, mode: "sum", icon: "🛹" },
+  { id: "hover", text: (n) => `Ride a riftboard ${n} time${n > 1 ? "s" : ""}`, stat: "hover", base: 2, mode: "sum", icon: "🛹" },
   { id: "power", text: (n) => `Grab ${n} power-ups`, stat: "power", base: 8, mode: "sum", icon: "⚡" },
   { id: "rings", text: (n) => `Fly through ${n} sky rings`, stat: "rings", base: 10, mode: "sum", icon: "🪂" },
   { id: "rift", text: (n) => `Enter the Rift ${n} time${n > 1 ? "s" : ""}`, stat: "rift", base: 1, mode: "sum", icon: "🌀" },
@@ -271,12 +271,12 @@ export interface DailyDef {
 }
 export const DAILY: DailyDef[] = [
   { day: 1, icon: "🪙", label: "250 Coins", reward: [{ kind: "coins", amount: 250, label: "250 Coins", icon: "🪙" }] },
-  { day: 2, icon: "🛹", label: "Hoverboard", reward: [{ kind: "boards", amount: 1, label: "Hoverboard", icon: "🛹" }] },
+  { day: 2, icon: "🛹", label: "Riftboard", reward: [{ kind: "boards", amount: 1, label: "Riftboard", icon: "🛹" }] },
   { day: 3, icon: "🪙", label: "500 Coins", reward: [{ kind: "coins", amount: 500, label: "500 Coins", icon: "🪙" }] },
   { day: 4, icon: "🃏", label: "Card x2", reward: [] },
   { day: 5, icon: "🔑", label: "2 Keys", reward: [{ kind: "keys", amount: 2, label: "2 Keys", icon: "🔑" }] },
   { day: 6, icon: "🚀", label: "Head Start x3", reward: [{ kind: "headstarts", amount: 3, label: "3 Head Starts", icon: "🚀" }] },
-  { day: 7, icon: "🎁", label: "MEGA", reward: [{ kind: "coins", amount: 1500, label: "1500 Coins", icon: "🪙" }, { kind: "keys", amount: 3, label: "3 Keys", icon: "🔑" }, { kind: "boards", amount: 2, label: "2 Hoverboards", icon: "🛹" }] },
+  { day: 7, icon: "🎁", label: "MEGA", reward: [{ kind: "coins", amount: 1500, label: "1500 Coins", icon: "🪙" }, { kind: "keys", amount: 3, label: "3 Keys", icon: "🔑" }, { kind: "boards", amount: 2, label: "2 Riftboards", icon: "🛹" }] },
 ];
 
 export const todayStr = () => {

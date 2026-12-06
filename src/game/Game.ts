@@ -93,11 +93,11 @@ export interface TutorialInfo {
 const TUT_STEPS = ["lane", "jump", "roll", "hover", "fly"] as const;
 const TUT_TEXT: Record<TutKind, { title: string; text: string }> = {
   intro: { title: "WELCOME, RUNNER!", text: "You run forward automatically. Grab coins and dodge everything." },
-  lane: { title: "CHANGE LANE", text: "Swipe LEFT / RIGHT  ·  or press A / D (← →)" },
-  jump: { title: "JUMP!", text: "Swipe UP  ·  or press W / Space (↑)" },
-  roll: { title: "SLIDE UNDER!", text: "Swipe DOWN  ·  or press S (↓)" },
-  hover: { title: "HOVERBOARD", text: "Double-tap the screen  ·  or press H  ·  absorbs a crash" },
-  fly: { title: "SKY FLIGHT", text: "Tap the ✈ button  ·  or press F  ·  soar above the city! 3 free flights every run" },
+  lane: { title: "CHANGE LANE", text: "Swipe LEFT / RIGHT" },
+  jump: { title: "JUMP!", text: "Swipe UP" },
+  roll: { title: "SLIDE UNDER!", text: "Swipe DOWN" },
+  hover: { title: "RIFTBOARD", text: "Double-tap the screen  ·  absorbs a crash" },
+  fly: { title: "SKY FLIGHT", text: "Tap the ✈ button  ·  soar above the city! 3 free flights every run" },
 };
 
 export interface GameEvents {
@@ -149,11 +149,9 @@ const CHUTE_FALL = 2.5;
 const DIVE_ALT = 62;
 /** seconds of flight path kept stocked ahead of the flyer */
 const DIVE_AHEAD = 6;
-const PORTAL_EVERY = 1250;
+const PORTAL_EVERY = 420;
 /** guaranteed power-up cadence (metres, shortened by luck) */
 const PICKUP_EVERY = 230;
-/** row types that cover every lane: impossible while a moving train is still sweeping one of them */
-const LANE_WIDE: Record<string, string> = { gate: "low", pole: "low", sweeper: "barrels", swing: "beam", trainwall: "train" };
 
 type PK = "magnet" | "jet" | "x2" | "boots" | "hover" | "chute" | "dive" | "drill" | "rift";
 const POWER_TIME: Record<PK, number> = { magnet: 10, jet: 7, x2: 12, boots: 10, hover: BOARD_TIME, chute: 9, dive: T_UP + T_DIVE, drill: 12, rift: 18 };
@@ -917,7 +915,7 @@ export class Game {
     // allowed even while sky-flying: grab a board mid-air and ride it after landing
     if (this.state !== "playing" || this.power.hover > 0 || this.power.jet > 0) return;
     if (!this.tut && !this.events.onHoverRequest()) {
-      this.toast({ text: "NO HOVERBOARDS", sub: "Grab one in the shop or find a token!", color: "#ff7a7a" });
+      this.toast({ text: "NO RIFTBOARDS", sub: "Grab one in the shop or find a token!", color: "#ff7a7a" });
       return;
     }
     this.startHover();
@@ -942,7 +940,7 @@ export class Game {
       const a = Math.random() * Math.PI * 2;
       this.sparks.spawn(this.player.x + Math.cos(a) * 0.6, this.player.y + 0.2, Math.sin(a) * 0.6, Math.cos(a) * 2, 1 + Math.random() * 2, Math.sin(a) * 2, 0.6, 0.5, 2.0, 2.6, 0);
     }
-    this.toast({ text: "HOVERBOARD!", sub: `${b.name} · absorbs ${b.hits} crash${b.hits > 1 ? "es" : ""}`, color: "#35e0ff" });
+    this.toast({ text: "RIFTBOARD!", sub: `${b.name} · absorbs ${b.hits} crash${b.hits > 1 ? "es" : ""}`, color: "#35e0ff" });
   }
 
   private toast(t: Toast) {
@@ -1472,9 +1470,10 @@ export class Game {
     if (kind === "train") mesh.rotation.y = 0;
     const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
     if (extra > 0) {
-      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear while the train sweeps it
+      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear while the train sweeps it.
+      // z is negative (ahead), so the arrival sits |z|·v/(v+extra) metres of player-travel in the future.
       const v = Math.max(this.baseSp, 4);
-      const arrive = this.distance + (z * v) / (v + extra);
+      const arrive = this.distance - (z * v) / (v + extra);
       o.arrive = arrive;
       this.holdLane(lane, arrive, 12 + (CORRIDOR * extra) / (v + extra));
     }
@@ -1642,7 +1641,7 @@ export class Game {
    * measure the real spacing instead of re-deriving the formula and drifting.
    */
   private rowGap(speed: number, d: number): number {
-    return 4.5 + Math.max(speed, 20) * (0.58 - 0.18 * d);
+    return 3.0 + Math.max(speed, 20) * (0.40 - 0.13 * d);
   }
 
   private spawnRow(z0: number): number {
@@ -1670,21 +1669,21 @@ export class Game {
     }
 
     const W: Record<string, number> = {
-      coins: 1.0 - d * 0.3,
+      coins: 0.7 - d * 0.2,
       low: 1.5,
       over: 1.3,
-      train: 6 + d * 2,
-      trainwall: d > 0.02 ? 1.9 + d : 0.5,
-      convoy: 4.8 + d * 1.4,
+      train: 8 + d * 3,
+      trainwall: d > 0.02 ? 2.4 + d : 0.5,
+      convoy: 6.5 + d * 2,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 22 + d * 5,
-      express: d > 0.01 ? 16 + d * 4 : 0,
-      crawler: 13,
-      traffic: 18 + d * 4,
-      switcher: d > 0.02 ? 7 + d * 3 : 0,
-      avalanche: d > 0.04 ? 4 : 0,
-      skyfall: d > 0.02 ? 2.2 + d * 1.2 : 0.8,
+      oncoming: 30 + d * 8,
+      express: d > 0.01 ? 24 + d * 6 : 0,
+      crawler: 18,
+      traffic: 26 + d * 6,
+      switcher: d > 0.02 ? 10 + d * 4 : 0,
+      avalanche: d > 0.03 ? 6 : 0,
+      skyfall: d > 0.02 ? 5.5 + d * 3 : 1.8,
       pole: d > 0.05 ? 3.5 : 0,
       crumble: d > 0.03 ? 3.5 : 0,
       barrels: d > 0.01 ? 1.1 : 0,
@@ -1695,7 +1694,7 @@ export class Game {
       laser: d > 0.05 ? 1.0 : 0,
       swing: d > 0.12 ? 0.7 : 0,
       vent: d > 0.04 ? 0.6 : 0,
-      drop: d > 0.08 ? 0.7 : 0,
+      drop: d > 0.06 ? 1.2 : 0,
       tunnel: 0.9,
       vehicles: 1.3,
       crates: 1.4,
@@ -1703,6 +1702,9 @@ export class Game {
       beam: 1.2,
       handcar: d > 0.03 ? 1.0 : 0,
       yard: d > 0.05 ? 1.0 : 0,
+      rockslide: d > 0.02 ? 5 + d * 2 : 0,
+      geyser: d > 0.04 ? 3.5 : 0,
+      freightroll: d > 0.03 ? 6 + d * 2 : 0,
     };
     if (inTun) {
       W.swing = 0;
@@ -1715,6 +1717,9 @@ export class Game {
       W.pole = 0;
       W.sweeper = 0;
       W.gate = 0;
+      W.rockslide = 0;
+      W.geyser = 0;
+      W.freightroll *= 0.5;
     }
     if (mine) {
       W.tunnel = 0;
@@ -1730,6 +1735,9 @@ export class Game {
       W.express = 0;
       W.crawler = 0;
       W.gate = 0;
+      W.rockslide = 0;
+      W.geyser *= 1.5;
+      W.freightroll = 0;
     }
     if (rift) {
       W.tunnel = 0;
@@ -1745,6 +1753,9 @@ export class Game {
       W.express = 0;
       W.crawler = 0;
       W.skyfall *= 0.6;
+      W.rockslide = 0;
+      W.geyser = 0;
+      W.freightroll = 0;
     }
     if (mine || rift) {
       W.switcher = 0;
@@ -1754,6 +1765,7 @@ export class Game {
       W.vehicles = 0;
       W.handcar = 0;
       W.yard = 0;
+      W.freightroll = 0;
     }
     let tot = 0;
     for (const k in W) tot += W[k];
@@ -1834,6 +1846,12 @@ export class Game {
         return this.rowHandcar(z0, d);
       case "yard":
         return this.rowYard(z0);
+      case "rockslide":
+        return this.rowRockslide(z0, d);
+      case "geyser":
+        return this.rowGeyser(z0, d);
+      case "freightroll":
+        return this.rowFreightRoll(z0, d);
       default:
         return this.rowCoins(z0);
     }
@@ -1923,7 +1941,7 @@ export class Game {
     const pkZ = from - span * 0.5;
     if (give) {
       this.lastPickupDist = this.distance;
-      this.placePickup(lane, pkZ);
+      this.maybePickup(lane, pkZ, 1);
     }
     for (let z = from - 2; z > from - span + 1.5; z -= 2.2) if (!give || Math.abs(z - pkZ) > 2.6) this.addCoin(x, 0.9, z);
     if (give || d < 0.04 || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
@@ -2402,6 +2420,65 @@ export class Game {
     return 21;
   }
 
+  /** rockslide: a wave of boulders tumbles across multiple lanes at staggered speeds */
+  private rowRockslide(z0: number, d: number) {
+    const { free, others } = this.splitLanes();
+    const lanes = d > 0.15 || Math.random() < 0.5 ? others : [pick(others)];
+    let span = 0;
+    for (const l of lanes) {
+      const n = 2 + rnd(2 + Math.round(d * 2));
+      let delta = 2 + rnd(4);
+      for (let i = 0; i < n; i++) {
+        const extra = 8 + rnd(14);
+        const o = this.addObstacle("block", l, this.moverZ(z0 - delta, extra), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
+        o.phase = Math.random() * 6;
+        span = Math.max(span, delta + 3);
+        delta += 8 + rnd(10);
+      }
+    }
+    this.coinLine(free, z0, z0 - span - 6, 0.9, 2.0);
+    if (Math.random() < 0.35) this.maybePickup(free, z0 - span * 0.5, 0.5);
+    this.safe = free;
+    return span + 6;
+  }
+
+  /** geyser: timed steam vents that erupt periodically, blocking the lane when active */
+  private rowGeyser(z0: number, d: number) {
+    const count = 1 + rnd(d > 0.2 ? 3 : 2);
+    const lanes = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count);
+    for (const l of lanes) {
+      const o = this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
+      o.phase = Math.random() * 3;
+      this.coinArc(l, z0 - 2, 3);
+    }
+    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
+    this.coinLine(free[0], z0, z0 - 8, 0.9);
+    return 9;
+  }
+
+  /** rolling freight cars: individual train cars rolling toward the player at varying speeds */
+  private rowFreightRoll(z0: number, d: number) {
+    const { free, others } = this.splitLanes();
+    const blocked = Math.random() < 0.5 + d * 0.3 ? others : [pick(others)];
+    let span = 0;
+    for (const l of blocked) {
+      const n = 1 + rnd(2);
+      let delta = 3 + rnd(5);
+      for (let i = 0; i < n; i++) {
+        const extra = 12 + rnd(18);
+        const cars = 1;
+        const pal = rnd(6);
+        this.addTrain(l, this.moverZ(z0 - delta, extra), cars, pal, Math.random() < 0.5, extra, Math.random() < 0.6);
+        span = Math.max(span, delta + CAR_LEN);
+        delta += CAR_LEN + 14 + rnd(12);
+      }
+    }
+    this.coinLine(free, z0 - 1, z0 - span + 4, 0.9, 2.2);
+    if (Math.random() < 0.3) this.maybePickup(free, z0 - span * 0.4, 0.45);
+    this.safe = free;
+    return span + 4;
+  }
+
   /** rail-yard mix: every lane gets crates, a beam, a barrier or stays open */
   private rowYard(z0: number) {
     const kinds = [0, 1, 2].map(() => rnd(4));
@@ -2574,6 +2651,8 @@ export class Game {
       const d = clamp(this.distance / 5000, 0, 1);
       const gap = this.tut ? 14 : this.rowGap(speed, d);
       const z0 = this.cursor - gap;
+      // lanes a moving train is still sweeping when this row arrives stay clear of parked hazards
+      for (let l = 0; l < 3; l++) this.heldLane[l] = this.laneHold[l] > this.distance - z0;
       // keep the band between rows alive: coins + (later on) a lone jumpable hazard
       if (!this.tut) this.fillGap(this.cursor, gap, d);
       // guaranteed power-up cadence so magnets / boots / keys show up on every run
@@ -3007,6 +3086,7 @@ export class Game {
         if (dr.state === 0 && o.z > -Math.max(46, this.speed * 1.9)) {
           dr.state = 1;
           o.mesh.visible = true;
+          this.releaseDrop(o);
         }
         if (dr.state === 1) {
           dr.vy -= 46 * dt;
@@ -3520,12 +3600,22 @@ export class Game {
     this.weatherKind = k;
   }
 
+  private lightningT = 0;
   private spawnWeather(dt: number) {
     const k = this.weatherKind;
     if (k === "none") return;
+    // storm lightning: periodic screen flash + shake
+    if (k === "storm") {
+      this.lightningT -= dt;
+      if (this.lightningT <= 0) {
+        this.lightningT = 3 + Math.random() * 6;
+        this.events.onFlash("#c0d8ff");
+        this.shake = Math.max(this.shake, 0.25);
+      }
+    }
     const w = this.weather;
     const p = this.player;
-    const rate = k === "rain" ? 420 : k === "snow" ? 150 : k === "dust" ? 90 : k === "motes" ? 40 : 55;
+    const rate = k === "rain" ? 420 : k === "snow" ? 150 : k === "dust" ? 90 : k === "motes" ? 40 : k === "leaves" ? 70 : k === "storm" ? 520 : 55;
     this.weatherAcc += rate * dt;
     while (this.weatherAcc >= 1) {
       this.weatherAcc -= 1;
@@ -3535,6 +3625,8 @@ export class Game {
       else if (k === "rain") w.spawn(x, 8 + Math.random() * 8, z, -1, -22, 0, 0.55, 0.35, 0.5, 0.8, 0);
       else if (k === "dust") w.spawn(p.x - 14, 0.3 + Math.random() * 4, z, 6 + Math.random() * 3, 0.2, 0, 2.4, 0.55, 0.4, 0.25, 0);
       else if (k === "motes") w.spawn(x, 0.5 + Math.random() * 6, z, (Math.random() - 0.5) * 0.6, 0.3 + Math.random() * 0.4, (Math.random() - 0.5) * 0.6, 3.2, 0.7, 1.6, 0.9, 0);
+      else if (k === "leaves") w.spawn(x, 5 + Math.random() * 7, z, (Math.random() - 0.5) * 2.5, -1.5 - Math.random() * 1.5, (Math.random() - 0.5) * 1.2, 5, 0.9, 0.5, 0.15, 0);
+      else if (k === "storm") w.spawn(x, 9 + Math.random() * 9, z, -2 - Math.random() * 2, -28 - Math.random() * 8, 0, 0.45, 0.3, 0.4, 0.7, 0);
       else w.spawn(x, 0.3 + Math.random() * 3, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), 0, 2.4, 2.2, 1.0, 0.3, 0);
     }
   }
@@ -3830,8 +3922,8 @@ export class Game {
           // fixed-size sub-steps: collisions behave identically at any frame rate
           let rem = dt * this.timeScale;
           let n = 0;
-          while (rem > 1e-5 && n++ < 4) {
-            const st = Math.min(rem, 1 / 60 + 1e-4);
+          while (rem > 1e-5 && n++ < 8) {
+            const st = Math.min(rem, 1 / 120 + 1e-4);
             this.updatePlaying(st);
             rem -= st;
             if (this.state !== "playing") break;
@@ -3967,6 +4059,9 @@ export class Game {
           beam: () => this.rowBeam(z0, 0.5),
           handcar: () => this.rowHandcar(z0, 0.5),
           yard: () => this.rowYard(z0),
+          rockslide: () => this.rowRockslide(z0, 0.5),
+          geyser: () => this.rowGeyser(z0, 0.5),
+          freightroll: () => this.rowFreightRoll(z0, 0.5),
         };
         fn[arg as string]?.();
         break;

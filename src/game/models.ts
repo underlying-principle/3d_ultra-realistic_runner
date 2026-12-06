@@ -695,21 +695,9 @@ export class Assets {
     this.trainTail = lightMatHDR(2.2, 0.15, 0.1);
     this.lampGeo = new THREE.SphereGeometry(0.16, 12, 8);
 
-    // coin
-    const prof: THREE.Vector2[] = [
-      [0.0, 0.032],
-      [0.19, 0.032],
-      [0.215, 0.05],
-      [0.3, 0.05],
-      [0.345, 0.032],
-      [0.345, -0.032],
-      [0.3, -0.05],
-      [0.215, -0.05],
-      [0.19, -0.032],
-      [0.0, -0.032],
-    ].map(([x, y]) => new THREE.Vector2(x, y));
-    this.coinGeo = new THREE.LatheGeometry(prof, 28);
-    this.coinGeo.rotateX(Math.PI / 2);
+    // collectible: a gold dimension shard instead of a flat coin (identity, not a subway clone)
+    this.coinGeo = new THREE.OctahedronGeometry(0.34, 0);
+    this.coinGeo.scale(0.74, 1.22, 0.74);
     this.coinGeo.computeVertexNormals();
     this.coinMat = new THREE.MeshStandardMaterial({
       color: 0xffc933,
@@ -1352,6 +1340,5 @@ export class Assets {
   }
 }
 
-// TEMP DEBUG HOOK (removed after verification): lets the headless harness pose
-// the avatar directly and read the resulting bone orientations.
+// Debug hook for the headless test harness.
 (globalThis as unknown as Record<string, unknown>).__rrDrive = driveAvatar;

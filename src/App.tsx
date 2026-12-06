@@ -5,6 +5,7 @@ import { preloadAvatars } from "./game/avatars";
 import {
   defaultSave,
   bindPlatformEvents,
+  flushSave,
   gameReady,
   levelStarted,
   levelPaused,
@@ -12,6 +13,7 @@ import {
   levelFailed,
   initPlatform,
   loadRemoteSave,
+  mergeSaves,
   setLoadingProgress,
   loadSave,
   persistSave,
@@ -21,7 +23,7 @@ import {
   platformLanguage,
   type SaveData,
 } from "./game/platform";
-import { MISSION_TPLS, applyRunStats, cardById, computeMods, grantReward, rollCard, scoreMultiplierForLevel, type MissionSlot, type Reward } from "./game/meta";
+import { MISSION_TPLS, applyRunStats, awardCard, cardById, computeMods, grantReward, rollCard, scoreMultiplierForLevel, type MissionSlot, type Reward } from "./game/meta";
 import { CardView, Coin, RewardModal, SoundIcon } from "./ui/common";
 import Hud, { type ToastItem } from "./ui/Hud";
 import MenuScreen from "./ui/MenuScreen";
@@ -45,6 +47,7 @@ const EMPTY_HUD: HudData = {
   flow: 1,
   flowFill: 0,
   shield: 0,
+  hoverHits: 0,
   zone: "",
   zoneId: "city",
   todLabel: "SUNSET",
@@ -52,6 +55,7 @@ const EMPTY_HUD: HudData = {
   alt: 0,
   inTunnel: false,
   sky: 3,
+  edgeFall: false,
 };
 
 const QUALITIES: Quality[] = ["low", "medium", "high"];
@@ -67,13 +71,24 @@ const modsFor = (s: SaveData) => {
 interface FullResult extends RunResult {
   completed: MissionSlot[];
   leveledUp: boolean;
+  newLevel: number;
   drop: string | null;
+}
+
+function hasWebGL(): boolean {
+  try {
+    const c = document.createElement("canvas");
+    return !!(window.WebGLRenderingContext && (c.getContext("webgl2") || c.getContext("webgl")));
+  } catch {
+    return false;
+  }
 }
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Game | null>(null);
   const [ready, setReady] = useState(false);
+  const [bootKey, setBootKey] = useState(0);
   const [state, setState] = useState<GameState>("menu");
   const [hud, setHud] = useState<HudData>(EMPTY_HUD);
   const [save, setSave] = useState<SaveData>(() => loadSave());
@@ -82,15 +97,30 @@ export default function App() {
   const [adBusy, setAdBusy] = useState(false);
   const [tutorial, setTutorial] = useState<TutorialInfo | null>(null);
   const [noAd, setNoAd] = useState(false);
-  const [webglError, setWebglError] = useState(false);
+  const [bootError, setBootError] = useState<{ kind: "webgl" | "error"; msg: string } | null>(null);
+  const [ctxLost, setCtxLost] = useState(false);
+  const [resumeCount, setResumeCount] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [flash, setFlash] = useState<{ color: string; key: number } | null>(null);
   const [reward, setReward] = useState<{ rewards: Reward[]; title: string } | null>(null);
   const [landscape, setLandscape] = useState(() => window.innerWidth / window.innerHeight > 1.15);
   const stateRef = useRef<GameState>("menu");
+  const sheetOpenRef = useRef(false);
+  const adBusyRef = useRef(false);
+  const rewardRef = useRef(reward);
+  const resumeTimerRef = useRef<number | undefined>(undefined);
   const toastId = useRef(0);
   const reviveCount = useRef(0);
-  const bank = useRef<{ coins: number; stats: Record<string, number>; distance: number; counted: boolean }>({ coins: 0, stats: {}, distance: 0, counted: false });
+  const bank = useRef<{ coins: number; stats: Record<string, number>; distance: number; counted: boolean; completed: MissionSlot[]; leveledUp: boolean }>({
+    coins: 0,
+    stats: {},
+    distance: 0,
+    counted: false,
+    completed: [],
+    leveledUp: false,
+  });
+  adBusyRef.current = adBusy;
+  rewardRef.current = reward;
 
   const updateSave = useCallback((patch: Partial<SaveData>) => {
     const next = { ...saveRef.current, ...patch };
@@ -101,29 +131,50 @@ export default function App() {
 
   // ---------------------------------------------------------------- run banking
   const bankRun = useCallback(
-    (r: RunResult) => {
+    (r: RunResult, finalize = true) => {
       const s = saveRef.current;
       const base = bank.current;
       const dCoins = Math.max(0, r.coins - base.coins);
       const delta: Record<string, number> = {};
       for (const k of Object.keys(r.stats)) delta[k] = MAX_STATS.includes(k) ? r.stats[k] : Math.max(0, r.stats[k] - (base.stats[k] ?? 0));
       const mr = applyRunStats({ ...s, coins: s.coins + dCoins }, delta);
-      let patch: Partial<SaveData> = {
+      let cards = s.cards;
+      let extraCoins = 0;
+      let drop: string | null = null;
+      const isFinal = finalize && !base.counted;
+      if (isFinal && r.score > 1200 && Math.random() < 0.4) {
+        drop = rollCard(Math.random() < 0.15 ? "rare" : "common");
+        const aw = awardCard(cards, drop, 1);
+        cards = aw.cards;
+        extraCoins += aw.bonusCoins;
+      }
+      const nextCompleted = [...base.completed, ...mr.completed];
+      const leveledUp = base.leveledUp || mr.leveledUp;
+      const basePatch: Partial<SaveData> = {
         ...mr.save,
+        coins: (mr.save.coins ?? s.coins + dCoins) + extraCoins,
+        cards,
         best: Math.max(s.best, r.score),
-        totalRuns: s.totalRuns + (base.counted ? 0 : 1),
+        totalRuns: s.totalRuns + (isFinal ? 1 : 0),
         totalCoinsCollected: (s.totalCoinsCollected ?? 0) + dCoins,
         totalDistance: (s.totalDistance ?? 0) + Math.max(0, r.distance - base.distance),
       };
-      let drop: string | null = null;
-      if (r.score > 1200 && Math.random() < 0.4 && !base.counted) {
-        drop = rollCard(Math.random() < 0.15 ? "rare" : "common");
-        const cards = { ...s.cards, [drop]: (s.cards[drop] ?? 0) + 1 };
-        patch = { ...patch, cards };
-      }
-      bank.current = { coins: r.coins, stats: { ...r.stats }, distance: r.distance, counted: true };
-      updateSave(patch);
-      return { completed: mr.completed, leveledUp: mr.leveledUp, drop };
+      bank.current = {
+        coins: r.coins,
+        stats: { ...r.stats },
+        distance: r.distance,
+        counted: finalize ? true : base.counted,
+        completed: finalize ? [] : nextCompleted,
+        leveledUp: finalize ? false : leveledUp,
+      };
+      updateSave(basePatch);
+      if (finalize) flushSave();
+      return {
+        completed: nextCompleted,
+        leveledUp,
+        newLevel: mr.save.level ?? s.level,
+        drop,
+      };
     },
     [updateSave]
   );
@@ -132,14 +183,50 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     let game: Game | null = null;
+    const syncGameToSave = (g: Game, s: SaveData) => {
+      g.setSkin(s.skin);
+      g.setBest(s.best);
+      g.setQuality(s.quality);
+      g.setMuted(s.muted);
+      g.setView(s.view);
+      g.setTod(s.tod);
+      g.setBoardSkin(s.boardSkin);
+      g.setMods(modsFor(s));
+    };
+    const bindPlatform = (g: Game | null) => {
+      bindPlatformEvents({
+        onAudio: (enabled) => audio.setPlatformMuted(!enabled),
+        onPause: (paused) => {
+          audio.hold("platform-pause", paused);
+          if (paused && stateRef.current === "playing") g?.pause();
+        },
+      });
+    };
     const boot = window.setTimeout(async () => {
+      setBootError(null);
       const local = loadSave();
-      await initPlatform();
-      // Playgama required step: read platform.language after init (UI is English-only
-      // today, but the document language must still reflect the host locale).
+      await initPlatform(async () => {
+        if (disposed) return;
+        const langLate = platformLanguage();
+        if (langLate) document.documentElement.lang = langLate;
+        bindPlatform(gameRef.current);
+        const synced = await loadRemoteSave(saveRef.current);
+        if (disposed) return;
+        const merged = mergeSaves(saveRef.current, synced);
+        saveRef.current = merged;
+        setSave(merged);
+        persistSave(merged);
+        if (gameRef.current) syncGameToSave(gameRef.current, merged);
+      });
       const lang = platformLanguage();
       if (lang) document.documentElement.lang = lang;
       setLoadingProgress(8);
+      // Resolve remote save BEFORE constructing Game & showing the menu so returning players
+      // never overwrite cloud progress or replay the tutorial before cloud save loads.
+      const initial = await loadRemoteSave(local);
+      if (disposed) return;
+      saveRef.current = initial;
+      setSave(initial);
       try {
         await preloadAvatars();
         if (disposed) return;
@@ -152,15 +239,27 @@ export default function App() {
               const prev = stateRef.current;
               stateRef.current = s;
               setState(s);
+              if (s !== "paused") {
+                if (resumeTimerRef.current !== undefined) {
+                  window.clearTimeout(resumeTimerRef.current);
+                  resumeTimerRef.current = undefined;
+                }
+                setResumeCount(null);
+              }
               // Playgama v2 lifecycle: level_started / paused / resumed / failed
               if (s === "playing") (prev === "paused" ? levelResumed() : levelStarted());
               else if (s === "paused") levelPaused();
               else if (s === "over") levelFailed();
             },
             onGameOver: (r) => {
-              const extra = bankRun(r);
-              setResult({ ...r, ...extra });
-              if (extra.leveledUp) audio.levelUp();
+              try {
+                const extra = bankRun(r, true);
+                setResult({ ...r, ...extra });
+                if (extra.leveledUp) audio.levelUp();
+              } catch (e) {
+                console.error("onGameOver error", e);
+                setResult({ ...r, completed: [], leveledUp: false, newLevel: saveRef.current.level, drop: null });
+              }
             },
             onToast: (t) => {
               const id = ++toastId.current;
@@ -177,16 +276,22 @@ export default function App() {
               return true;
             },
             onQuit: (r) => {
-              bankRun(r);
+              try {
+                bankRun(r, true);
+              } catch (e) {
+                console.error("onQuit error", e);
+              }
             },
             onTutorial: (t) => setTutorial(t),
             onTutorialDone: () => updateSave({ tutorialDone: true }),
+            onContextLost: (lost) => setCtxLost(lost),
           },
-          { quality: local.quality, skin: local.skin, best: local.best, muted: local.muted, view: local.view, tod: local.tod, boardSkin: local.boardSkin, mods: modsFor(local) }
+          { quality: initial.quality, skin: initial.skin, best: initial.best, muted: initial.muted, view: initial.view, tod: initial.tod, boardSkin: initial.boardSkin, mods: modsFor(initial) }
         );
       } catch (e) {
         console.error(e);
-        setWebglError(true);
+        const msg = e instanceof Error ? e.message : String(e);
+        setBootError({ kind: hasWebGL() ? "error" : "webgl", msg });
         return;
       }
       if (disposed) {
@@ -199,39 +304,19 @@ export default function App() {
       if (new URLSearchParams(location.search).has("debug")) {
         (window as unknown as { __rr?: unknown }).__rr = { game, setSave: updateSave, audio };
       }
+      bindPlatform(game);
       setReady(true);
-      setLoadingProgress(75);
-      bindPlatformEvents({
-        onAudio: (enabled) => audio.setPlatformMuted(!enabled),
-        onPause: (paused) => {
-          audio.hold("platform-pause", paused);
-          if (paused && stateRef.current === "playing") game?.pause();
-        },
-      });
-      const merged = await loadRemoteSave(saveRef.current);
-      if (disposed) return;
-      if (merged !== saveRef.current) {
-        saveRef.current = merged;
-        setSave(merged);
-        game.setSkin(merged.skin);
-        game.setBest(merged.best);
-        game.setQuality(merged.quality);
-        game.setMuted(merged.muted);
-        game.setView(merged.view);
-        game.setTod(merged.tod);
-        game.setBoardSkin(merged.boardSkin);
-        game.setMods(modsFor(merged));
-      }
       setLoadingProgress(100);
       gameReady();
     }, 60);
     return () => {
       disposed = true;
       window.clearTimeout(boot);
+      if (resumeTimerRef.current !== undefined) window.clearTimeout(resumeTimerRef.current);
       game?.destroy();
       gameRef.current = null;
     };
-  }, [updateSave, bankRun]);
+  }, [bootKey, updateSave, bankRun]);
 
   // perks follow the equipped runner / cards / level
   useEffect(() => {
@@ -268,10 +353,18 @@ export default function App() {
     audio.musicLevel(state === "paused" || state === "over" ? 0.7 : 1);
   }, [state]);
 
-  // ---------------------------------------------------------------- pause on blur
+  // ---------------------------------------------------------------- pause on blur + mid-run progress checkpointing
   useEffect(() => {
+    const checkpoint = () => {
+      if (stateRef.current === "playing" || stateRef.current === "paused") {
+        const snap = gameRef.current?.snapshot();
+        if (snap && (snap.coins > 0 || snap.distance > 0)) bankRun(snap, false);
+      }
+      flushSave();
+    };
     const auto = () => {
       if (stateRef.current === "playing") gameRef.current?.pause();
+      checkpoint();
     };
     const vis = () => {
       if (document.hidden) {
@@ -279,13 +372,22 @@ export default function App() {
         audio.hold("hidden", true);
       } else audio.hold("hidden", false);
     };
+    const periodic = window.setInterval(() => {
+      if (stateRef.current === "playing") {
+        const snap = gameRef.current?.snapshot();
+        if (snap && (snap.coins > 0 || snap.distance > 0)) bankRun(snap, false);
+      }
+    }, 5000);
     document.addEventListener("visibilitychange", vis);
     window.addEventListener("blur", auto);
+    window.addEventListener("pagehide", checkpoint);
     return () => {
+      window.clearInterval(periodic);
       document.removeEventListener("visibilitychange", vis);
       window.removeEventListener("blur", auto);
+      window.removeEventListener("pagehide", checkpoint);
     };
-  }, []);
+  }, [bankRun]);
 
   // ---------------------------------------------------------------- actions
   const play = useCallback(async () => {
@@ -304,7 +406,7 @@ export default function App() {
     setResult(null);
     setNoAd(false);
     reviveCount.current = 0;
-    bank.current = { coins: 0, stats: {}, distance: 0, counted: false };
+    bank.current = { coins: 0, stats: {}, distance: 0, counted: false, completed: [], leveledUp: false };
     const s = saveRef.current;
     const tutorialRun = !s.tutorialDone;
     const head = !tutorialRun && s.useHead && s.headstarts > 0;
@@ -325,11 +427,37 @@ export default function App() {
     audio.click();
     gameRef.current?.pause();
   }, []);
-  const resume = useCallback(() => {
+  const startResumeCountdown = useCallback((immediate = false) => {
+    if (resumeTimerRef.current !== undefined) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = undefined;
+    }
+    if (immediate) {
+      setResumeCount(null);
+      gameRef.current?.resume();
+      return;
+    }
     audio.click();
-    gameRef.current?.resume();
+    const step = (n: number) => {
+      setResumeCount(n);
+      if (n <= 0) {
+        resumeTimerRef.current = undefined;
+        setResumeCount(null);
+        gameRef.current?.resume();
+        return;
+      }
+      audio.click();
+      resumeTimerRef.current = window.setTimeout(() => step(n - 1), 420);
+    };
+    step(3);
   }, []);
+  const resume = useCallback(() => startResumeCountdown(false), [startResumeCountdown]);
   const quitToMenu = useCallback(() => {
+    if (resumeTimerRef.current !== undefined) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = undefined;
+    }
+    setResumeCount(null);
     audio.click();
     gameRef.current?.quit();
   }, []);
@@ -401,36 +529,43 @@ export default function App() {
   // keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const s = stateRef.current;
+      const el = document.activeElement as HTMLElement | null;
+      const tag = el?.tagName;
+      const interactiveFocused = tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || el?.getAttribute("role") === "button";
       // Esc is reserved by the browser for exiting full screen (Playgama 1.5.2) — pause is P only
       if (e.code === "KeyP" && s === "playing") {
         gameRef.current?.pause();
         e.preventDefault();
       } else if (e.code === "KeyP" && s === "paused") {
-        gameRef.current?.resume();
+        startResumeCountdown(false);
         e.preventDefault();
-      } else if (e.code === "Enter" && s === "menu" && !adBusy && !reward) {
+      } else if (e.code === "Enter" && s === "menu" && !adBusyRef.current && !rewardRef.current && !sheetOpenRef.current && !interactiveFocused) {
         e.preventDefault();
         void play();
-      } else if ((e.code === "Enter" || e.code === "Space") && s === "over" && !adBusy) {
+      } else if ((e.code === "Enter" || e.code === "Space") && s === "over" && !adBusyRef.current && !interactiveFocused) {
         e.preventDefault();
         void play();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [play, startResumeCountdown]);
 
   const canRevive = rewardedSupported();
   const getGame = useCallback(() => gameRef.current, []);
   const reveal = useCallback((rewards: Reward[], title: string) => setReward({ rewards, title }), []);
+  const onSheetOpen = useCallback((open: boolean) => {
+    sheetOpenRef.current = open;
+  }, []);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0b1020] text-white">
       <div ref={mountRef} className="absolute inset-0" />
 
       {/* ------------------------------------------------ loading */}
-      {!ready && !webglError && (
+      {!ready && !bootError && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-[radial-gradient(ellipse_at_center,#2a1f5c,#0b1020)]">
           <div className="title-font logo-grad px-4 text-center text-5xl sm:text-6xl">RAIL RUNNER 3D</div>
           <div className="h-2 w-56 overflow-hidden rounded-full bg-white/15">
@@ -439,10 +574,23 @@ export default function App() {
           <div className="text-sm tracking-widest text-white/60">BUILDING THE METRO…</div>
         </div>
       )}
-      {webglError && (
+      {bootError && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[#0b1020] p-8 text-center">
           <div className="title-font logo-grad text-4xl sm:text-5xl">RAIL RUNNER 3D</div>
-          <p className="max-w-md text-white/80">WebGL is required to play this game. Please enable hardware acceleration or try another browser.</p>
+          <p className="max-w-md text-white/80">
+            {bootError.kind === "webgl"
+              ? "WebGL is required to play this game. Please enable hardware acceleration or try another browser."
+              : `Could not start the game (${bootError.msg || "unexpected boot error"}).`}
+          </p>
+          <button onClick={() => setBootKey((k) => k + 1)} className="btn-blue mt-2 rounded-2xl px-6 py-2.5 text-sm font-black tracking-wider active:scale-95">
+            RETRY
+          </button>
+        </div>
+      )}
+      {ctxLost && (
+        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 bg-black/80 p-6 text-center">
+          <div className="title-font text-3xl text-yellow-300">GRAPHICS PAUSED</div>
+          <p className="max-w-sm text-xs font-bold text-white/75">WebGL graphics context was interrupted by the browser. Restoring automatically…</p>
         </div>
       )}
 
@@ -472,6 +620,7 @@ export default function App() {
           cycleQuality={cycleQuality}
           setView={setView}
           setTod={setTod}
+          onSheetOpen={onSheetOpen}
         />
       )}
 
@@ -495,7 +644,7 @@ export default function App() {
       )}
 
       {/* ------------------------------------------------ pause */}
-      {ready && state === "paused" && (
+      {ready && state === "paused" && resumeCount === null && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60 fade-in">
           <div className="panel pop-in flex w-[min(90vw,400px)] flex-col items-center gap-3 rounded-[2rem] p-5">
             <div className="title-font logo-grad text-5xl">PAUSED</div>
@@ -528,6 +677,13 @@ export default function App() {
         </div>
       )}
 
+      {ready && state === "paused" && resumeCount !== null && (
+        <div onClick={() => startResumeCountdown(true)} className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/45">
+          <div className="title-font logo-grad text-8xl drop-shadow">{resumeCount > 0 ? resumeCount : "GO!"}</div>
+          <div className="text-xs font-extrabold tracking-widest text-white/75">TAP TO SKIP COUNTDOWN</div>
+        </div>
+      )}
+
       {/* ------------------------------------------------ game over */}
       {ready && state === "over" && result && (
         <div className="safe-pad absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-gradient-to-b from-black/30 via-black/10 to-black/70 fade-in">
@@ -535,7 +691,9 @@ export default function App() {
             <button onClick={toMenu} aria-label="Close" className="absolute right-2.5 top-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg font-black text-white/85 ring-1 ring-white/25 active:scale-95">
               ✕
             </button>
-            <div className="title-font text-4xl text-white stroke-text sm:text-5xl">{result.newBest ? "NEW RECORD!" : "DERAILED!"}</div>
+            <div className="title-font text-4xl text-white stroke-text sm:text-5xl">
+              {result.newBest ? "NEW RECORD!" : result.reason === "caught" ? "CAUGHT!" : result.reason === "fall" ? "INTO THE VOID!" : "DERAILED!"}
+            </div>
             <div className="flex w-full flex-col items-center rounded-2xl bg-black/35 py-2.5">
               <div className="text-[11px] font-extrabold tracking-[0.3em] text-white/70">SCORE</div>
               <div className="title-font logo-grad text-6xl tabular-nums leading-none">{result.score.toLocaleString()}</div>
@@ -570,14 +728,14 @@ export default function App() {
 
             {result.leveledUp && (
               <div className="reveal w-full rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-500 py-2 text-center">
-                <div className="title-font text-2xl">LEVEL UP! LV {save.level}</div>
-                <div className="text-xs font-bold">Score bonus x{scoreMultiplierForLevel(save.level).toFixed(1)} · +300 coins</div>
+                <div className="title-font text-2xl">LEVEL UP! LV {result.newLevel}</div>
+                <div className="text-xs font-bold">Score bonus x{scoreMultiplierForLevel(result.newLevel).toFixed(1)} · +300 coins</div>
               </div>
             )}
 
             <div className="flex w-full flex-col gap-1">
               {save.missions.map((m, i) => {
-                const t = MISSION_TPLS.find((x) => x.id === m.tpl)!;
+                const t = MISSION_TPLS.find((x) => x.id === m.tpl) ?? MISSION_TPLS[0];
                 const justDone = result.completed.some((c) => c.tpl === m.tpl && c.target === m.target);
                 return (
                   <div key={i} className={`rounded-xl px-2.5 py-1.5 ${justDone ? "bg-green-600/35 ring-1 ring-green-400" : "bg-black/30"}`}>

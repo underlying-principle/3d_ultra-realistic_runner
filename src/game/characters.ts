@@ -63,18 +63,21 @@ export const SKINS: SkinDef[] = [
 ];
 
 export const GUARD_SKIN: SkinDef = {
-  // the pursuer reads as a rift warden, not a transit cop
+  // upgraded Rift Warden pursuer: armored suit, pauldrons, cloak, glowing magenta-crimson trim
   name: "WARDEN",
   model: "soldier",
-  title: "",
+  title: "Rift Enforcer",
   price: 0,
-  hoodie: 0x3a1a6e,
-  pants: 0x221040,
+  hoodie: 0x1f1636,
+  pants: 0x130d24,
   skin: 0xbfa8d6,
-  cap: 0x2a1250,
-  shoes: 0x140a20,
-  accent: 0xb06aff,
+  cap: 0x261248,
+  shoes: 0x0f0a18,
+  accent: 0xff2e6e,
   pack: 0xb06aff,
+  extras: ["pauldrons", "cape"],
+  body: { h: 1.1, spine: 1.1, head: 1.0, legs: 1.05, arms: 1.14, chest: 1.18 },
+  metal: true,
   perk: "",
   mods: {},
 };
@@ -226,6 +229,7 @@ export function addAccessories(def: SkinDef, k: AccessoryCtx) {
       add(head, new THREE.BoxGeometry(0.03, 0.14, 0.04), dark, 0, -0.04, -0.165);
       const plume = new THREE.Group();
       plume.position.set(0, 0.17, 0);
+      plume.userData.flutterKind = "plume";
       head.add(plume);
       const pm = add(plume, new THREE.SphereGeometry(0.05, 12, 10), std(def.accent, 0.7, 0), 0, 0.03, 0.05);
       pm.scale.set(0.5, 1.1, 2.4);
@@ -284,6 +288,7 @@ export function addAccessories(def: SkinDef, k: AccessoryCtx) {
       case "tail": {
         const g = new THREE.Group();
         g.position.set(0, 0.95, 0.15);
+        g.userData.flutterKind = "tail";
         rig.add(g);
         const tm = def.hat === "catears" ? std(def.cap, 0.8, 0) : std(def.hoodie, 0.8, 0);
         const a = add(g, new THREE.CapsuleGeometry(0.045, 0.28, 6, 10), tm, 0, 0, 0.14);

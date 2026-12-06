@@ -17,6 +17,14 @@ export const CAR_LEN = 10;
 // ============================================================================
 export { SKINS, GUARD_SKIN, type SkinDef } from "./characters";
 
+export interface ChaserGear {
+  baton: THREE.Group;
+  drone: THREE.Group;
+  beacon: THREE.Mesh;
+  beaconMat: THREE.MeshBasicMaterial;
+  droneEye: THREE.Mesh;
+}
+
 export interface Runner {
   root: THREE.Group;
   pivot: THREE.Group;
@@ -27,6 +35,8 @@ export interface Runner {
   armR: THREE.Group;
   foreL: THREE.Group;
   foreR: THREE.Group;
+  handL?: THREE.Group;
+  handR?: THREE.Group;
   legL: THREE.Group;
   legR: THREE.Group;
   shinL: THREE.Group;
@@ -38,6 +48,7 @@ export interface Runner {
   board: THREE.Group;
   chute: THREE.Group;
   avatar?: AvatarRig;
+  chaser?: ChaserGear;
 }
 
 let clothTex: THREE.Texture | null = null;
@@ -58,6 +69,86 @@ export function buildRunner(def: SkinDef): Runner {
     }
   }
   return buildProceduralRunner(def);
+}
+
+/** Upgraded pursuer character with glowing stun-baton, shoulder strobe beacon, and hovering cyber-hound drone */
+export function buildChaser(def: SkinDef): Runner {
+  const r = buildRunner(def);
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x171822, metalness: 0.9, roughness: 0.25 });
+  const armor = new THREE.MeshStandardMaterial({ color: 0x2c1b4d, metalness: 0.75, roughness: 0.35 });
+  const plasma = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 0.4, 1.4), toneMapped: false });
+  const glow = TX.makeGlow();
+
+  // 1. Plasma Stun-Baton mounted in right hand
+  const baton = new THREE.Group();
+  const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.28, 10), darkMetal);
+  hilt.rotation.x = Math.PI / 2;
+  baton.add(hilt);
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 0.04), armor);
+  guard.position.set(0, 0, -0.14);
+  baton.add(guard);
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.62, 10), plasma);
+  rod.rotation.x = Math.PI / 2;
+  rod.position.set(0, 0, -0.45);
+  baton.add(rod);
+  const bGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: glow, color: 0xff3088, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+  );
+  bGlow.scale.set(0.85, 0.85, 1);
+  bGlow.position.set(0, 0, -0.68);
+  baton.add(bGlow);
+  if (r.avatar?.handRMount) {
+    baton.position.set(0, -0.04, -0.05);
+    r.avatar.handRMount.add(baton);
+  } else if (r.handR) {
+    baton.position.set(0, -0.04, -0.05);
+    r.handR.add(baton);
+  }
+
+  // 2. Shoulder tactical strobe beacon
+  const beaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 0.2, 0.5), toneMapped: false });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), beaconMat);
+  const bParent = r.avatar?.torsoMount ?? r.rig;
+  beacon.position.set(-0.27, 1.54, -0.02);
+  bParent.add(beacon);
+  const bSpr = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: glow, color: 0xff3068, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+  );
+  bSpr.scale.set(0.95, 0.95, 1);
+  beacon.add(bSpr);
+
+  // 3. Hovering Cyber-Hound Enforcer Drone companion
+  const drone = new THREE.Group();
+  drone.position.set(-0.92, 0.76, -0.2);
+  r.root.add(drone);
+  const dBody = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.24, 0.68, 2, 0.05), darkMetal);
+  dBody.castShadow = true;
+  drone.add(dBody);
+  const dHead = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.2, 0.34, 2, 0.04), armor);
+  dHead.position.set(0, 0.14, -0.34);
+  dHead.rotation.x = 0.22;
+  drone.add(dHead);
+  for (const s of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 4), armor);
+    ear.position.set(s * 0.11, 0.29, -0.28);
+    ear.rotation.z = -s * 0.2;
+    drone.add(ear);
+    const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.22, 10), darkMetal);
+    pod.position.set(s * 0.26, -0.04, 0.05);
+    drone.add(pod);
+    const thr = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: glow, color: 0xb06aff, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+    );
+    thr.scale.set(0.55, 0.55, 1);
+    thr.position.set(s * 0.26, -0.18, 0.05);
+    drone.add(thr);
+  }
+  const droneEye = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.04), new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 0.2, 0.3), toneMapped: false }));
+  droneEye.position.set(0, 0.15, -0.52);
+  drone.add(droneEye);
+
+  r.chaser = { baton, drone, beacon, beaconMat, droneEye };
+  return r;
 }
 
 function buildProceduralRunner(def: SkinDef): Runner {
@@ -191,11 +282,14 @@ function buildProceduralRunner(def: SkinDef): Runner {
     const cuff = reg(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 12), accent));
     cuff.position.y = -0.25;
     elbow.add(cuff);
+    const handGrp = new THREE.Group();
+    handGrp.position.y = -0.27;
+    elbow.add(handGrp);
     const hand = reg(new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), skin));
-    hand.position.y = -0.31;
+    hand.position.y = -0.04;
     hand.castShadow = true;
-    elbow.add(hand);
-    return { sh, elbow };
+    handGrp.add(hand);
+    return { sh, elbow, hand: handGrp };
   };
   const aL = mkArm(-1);
   const aR = mkArm(1);
@@ -317,6 +411,8 @@ function buildProceduralRunner(def: SkinDef): Runner {
     armR: aR.sh,
     foreL: aL.elbow,
     foreR: aR.elbow,
+    handL: aL.hand,
+    handR: aR.hand,
     legL: lL.hip,
     legR: lR.hip,
     shinL: lL.knee,
@@ -330,7 +426,7 @@ function buildProceduralRunner(def: SkinDef): Runner {
   };
 }
 
-export type PoseMode = "run" | "idle" | "jump" | "roll" | "stumble" | "fall" | "fly" | "surf" | "dive" | "chute" | "showcase";
+export type PoseMode = "run" | "idle" | "jump" | "roll" | "stumble" | "fall" | "fly" | "surf" | "dive" | "chute" | "showcase" | "chase" | "catch" | "caught";
 
 export interface Pose {
   mode: PoseMode;
@@ -353,12 +449,26 @@ export function poseRunner(r: Runner, p: Pose) {
   r.rig.position.set(0, -0.7, 0);
   r.torso.rotation.set(0, 0, 0);
   r.head.rotation.set(0, 0, 0);
+  r.armL.rotation.order = "XYZ";
+  r.armR.rotation.order = "XYZ";
+  r.foreL.rotation.order = "XYZ";
+  r.foreR.rotation.order = "XYZ";
   r.armL.rotation.set(0, 0, 0);
   r.armR.rotation.set(0, 0, 0);
   r.legL.rotation.set(0, 0, 0);
   r.legR.rotation.set(0, 0, 0);
+  r.shinL.rotation.set(0, 0, 0);
+  r.shinR.rotation.set(0, 0, 0);
   r.foreL.rotation.set(0, 0, 0);
   r.foreR.rotation.set(0, 0, 0);
+  if (r.handL) {
+    r.handL.rotation.order = "XYZ";
+    r.handL.rotation.set(0, 0, 0);
+  }
+  if (r.handR) {
+    r.handR.rotation.order = "XYZ";
+    r.handR.rotation.set(0, 0, 0);
+  }
   r.torso.scale.y = 1;
 
   const set = (a: number, aR: number, fL: number, fR: number, lL: number, lR: number, kL: number, kR: number) => {
@@ -393,15 +503,15 @@ export function poseRunner(r: Runner, p: Pose) {
       r.head.rotation.y = -a * 0.1;
       r.head.rotation.x = 0.12;
       r.rig.rotation.z = -p.tilt * 0.22;
-      r.armL.rotation.z = 0.12;
-      r.armR.rotation.z = -0.12;
+      r.armL.rotation.z = -0.14;
+      r.armR.rotation.z = 0.14;
       break;
     }
     case "idle": {
       const b = Math.sin(p.t * 2.2);
       set(0.12 + b * 0.04, 0.12 - b * 0.04, 0.35, 0.35, 0.04, -0.04, -0.06, -0.12);
-      r.armL.rotation.z = 0.12;
-      r.armR.rotation.z = -0.12;
+      r.armL.rotation.z = -0.16;
+      r.armR.rotation.z = 0.16;
       r.torso.scale.y = 1 + b * 0.012;
       r.head.rotation.y = Math.sin(p.t * 0.8) * 0.35;
       r.head.rotation.x = Math.sin(p.t * 1.1) * 0.05;
@@ -411,9 +521,9 @@ export function poseRunner(r: Runner, p: Pose) {
     }
     case "jump": {
       const rise = p.vy > 0;
-      set(rise ? -0.7 : -1.5, rise ? 1.9 : 1.3, 0.9, 0.5, rise ? 1.0 : 0.7, rise ? -0.5 : -0.2, rise ? -1.3 : -0.9, rise ? -0.9 : -0.4);
-      r.armL.rotation.z = rise ? 0.5 : 0.9;
-      r.armR.rotation.z = rise ? -0.4 : -0.9;
+      set(rise ? -0.7 : -1.3, rise ? 1.15 : 0.85, 0.9, 0.55, rise ? 1.0 : 0.7, rise ? -0.5 : -0.2, rise ? -1.3 : -0.9, rise ? -0.9 : -0.4);
+      r.armL.rotation.z = rise ? -0.45 : -0.8;
+      r.armR.rotation.z = rise ? 0.45 : 0.8;
       r.rig.rotation.x = rise ? -0.15 : -0.05;
       r.rig.rotation.z = -p.tilt * 0.2;
       r.head.rotation.x = 0.1;
@@ -423,8 +533,8 @@ export function poseRunner(r: Runner, p: Pose) {
       const ang = -p.prog * Math.PI * 2;
       r.pivot.rotation.x = ang;
       set(1.1, 1.1, 1.9, 1.9, 1.7, 1.7, -2.3, -2.3);
-      r.armL.rotation.z = 0.1;
-      r.armR.rotation.z = -0.1;
+      r.armL.rotation.z = -0.14;
+      r.armR.rotation.z = 0.14;
       r.rig.rotation.x = -0.5;
       r.head.rotation.x = 0.5;
       r.rig.position.y = -0.7 - 0.12;
@@ -433,6 +543,8 @@ export function poseRunner(r: Runner, p: Pose) {
     case "stumble": {
       const w = Math.sin(p.t * 22);
       set(w * 1.3 + 0.6, -w * 1.3 + 0.6, 0.9, 0.9, w * 0.8, -w * 0.8, -(0.5 + Math.max(0, w) * 0.6), -(0.5 + Math.max(0, -w) * 0.6));
+      r.armL.rotation.z = -0.25;
+      r.armR.rotation.z = 0.25;
       r.rig.rotation.x = -0.55;
       r.pivot.rotation.z = Math.sin(p.t * 17) * 0.12;
       r.head.rotation.x = 0.35;
@@ -443,8 +555,8 @@ export function poseRunner(r: Runner, p: Pose) {
       const k = Math.min(1, p.prog);
       r.pivot.rotation.x = -k * 1.5;
       set(-1.2, -0.9, 0.6, 0.4, 0.3, -0.5, -0.4, -0.2);
-      r.armL.rotation.z = 0.9 * k;
-      r.armR.rotation.z = -0.9 * k;
+      r.armL.rotation.z = -0.9 * k - 0.15;
+      r.armR.rotation.z = 0.9 * k + 0.15;
       r.head.rotation.x = 0.4;
       break;
     }
@@ -455,8 +567,8 @@ export function poseRunner(r: Runner, p: Pose) {
       const air = (p.air ?? 0) > 0 ? 1 : 0;
       const tuck = air ? 0.35 : 0;
       set(-0.45 + sway * 0.12 - air * 0.5, -0.25 - sway * 0.12 + air * 0.4, 0.65, 0.55, -0.7 - tuck + sw2 * 0.04, -0.22 - tuck * 0.6, -1.0 - tuck, -0.62 - tuck * 0.7);
-      r.armL.rotation.z = 1.0 + Math.max(0, p.tilt) * 0.55 + air * 0.35;
-      r.armR.rotation.z = -1.0 + Math.min(0, p.tilt) * 0.55 - air * 0.35;
+      r.armL.rotation.z = -(1.0 + Math.max(0, p.tilt) * 0.55 + air * 0.35);
+      r.armR.rotation.z = 1.0 + Math.max(0, -p.tilt) * 0.55 + air * 0.35;
       r.rig.rotation.x = -0.3 - air * 0.08;
       r.rig.rotation.z = -p.tilt * 0.5 + sway * 0.03;
       r.pivot.rotation.z = p.tilt * 0.2;
@@ -470,10 +582,10 @@ export function poseRunner(r: Runner, p: Pose) {
       const fl = Math.sin(p.t * 24) * 0.05;
       r.pivot.rotation.x = -1.42 + p.tilt * 0.0;
       set(-0.2, -0.2, 0.15, 0.15, 0.25 + fl, 0.1 - fl, -0.25, -0.2);
-      r.armL.rotation.z = 1.25 + fl * 2;
-      r.armR.rotation.z = -1.25 - fl * 2;
-      r.legL.rotation.z = 0.28;
-      r.legR.rotation.z = -0.28;
+      r.armL.rotation.z = -(1.25 + fl * 2);
+      r.armR.rotation.z = 1.25 + fl * 2;
+      r.legL.rotation.z = -0.22;
+      r.legR.rotation.z = 0.22;
       r.head.rotation.x = -0.9;
       r.rig.rotation.z = -p.tilt * 0.4;
       break;
@@ -488,55 +600,154 @@ export function poseRunner(r: Runner, p: Pose) {
       break;
     }
     case "showcase": {
-      // Friendly greeting loop: the right arm lifts smoothly, the forearm waves from the elbow with a little
-      // wrist twist, then it lowers again while the free arm sways and the body breathes. Everything is eased
-      // (no snapping) so the hand never flicks or pops between poses.
+      // Friendly greeting loop using anatomical shoulder external rotation ("ZXY") + elbow hinge (foreR.x)
+      // + subtle wrist wave (handR.x) so both arms stay clear of torso/accessories from any rotation angle.
       const CYC = 9;
       const c = p.t % CYC;
       const ss = (a: number, b: number, x: number) => {
         const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
         return k * k * (3 - 2 * k);
       };
-      const up = ss(0.2, 1.1, c) * (1 - ss(6.2, 7.3, c)); // 0 = rested, 1 = raised
+      const up = ss(0.2, 1.15, c) * (1 - ss(6.2, 7.35, c)); // 0 = rested, 1 = raised
       const b = Math.sin(p.t * 2.2);
       const sway = Math.sin(p.t * 1.1);
-      const wv = Math.sin((c - 1.0) * 6.0) * ss(1.0, 1.5, c) * (1 - ss(5.7, 6.4, c));
-      // free arm: relaxed, drifting a little with the breathing
-      set(0.1 + b * 0.04, 0.3 * (1 - up) + 0.05 * up, 0.3 + b * 0.03, 0.2 * (1 - up), 0.04, -0.04, -0.06, -0.12);
-      r.armL.rotation.z = 0.15 + sway * 0.02;
-      r.armL.rotation.y = sway * 0.03;
-      // waving arm
-      r.armR.rotation.z = -0.12 + (-1.72 + 0.12) * up + wv * 0.05;
-      r.foreR.rotation.z = (-1.3 + wv * 0.42) * up;
-      r.foreR.rotation.y = wv * 0.18 * up;
+      const wv = Math.sin((c - 1.1) * 5.6) * ss(1.1, 1.65, c) * (1 - ss(5.7, 6.35, c));
+      // relaxed stance & free left arm clearing wide torsos / pauldrons
+      set(0.08 + b * 0.04, 0.08 + 0.22 * up, 0.26 + b * 0.04, 0.24 * (1 - up) + (1.58 + wv * 0.26) * up, 0.04, -0.04, -0.06, -0.12);
+      r.armL.rotation.z = -0.18 - sway * 0.025;
+      r.armL.rotation.y = sway * 0.04;
+      // waving right arm: external shoulder rotation turns palm toward front (-Z), abducts outward (+X)
+      r.armR.rotation.order = "ZXY";
+      r.armR.rotation.y = -1.35 * up;
+      r.armR.rotation.z = 0.18 + 1.06 * up + wv * 0.035;
+      if (r.handR) r.handR.rotation.x = wv * 0.18 * up;
       r.torso.scale.y = 1 + b * 0.012;
-      r.torso.rotation.z = 0.03 * up;
-      r.head.rotation.y = Math.sin(p.t * 0.8) * 0.15 - 0.1 * up;
-      r.head.rotation.z = -0.05 * up;
+      r.torso.rotation.z = -0.03 * up;
+      r.torso.rotation.y = -0.06 * up;
+      r.head.rotation.y = Math.sin(p.t * 0.8) * 0.14 - 0.08 * up;
+      r.head.rotation.z = 0.04 * up;
       r.rig.position.y = -0.7 + b * 0.006;
       break;
     }
     case "fly": {
       const fl = Math.sin(p.t * 14) * 0.06;
       set(-0.4, -0.4, 0.2, 0.2, -0.25 + fl, -0.4 - fl, -0.25, -0.15);
-      r.armL.rotation.z = 0.35;
-      r.armR.rotation.z = -0.35;
+      r.armL.rotation.z = -0.35;
+      r.armR.rotation.z = 0.35;
       r.rig.rotation.x = -0.85;
       r.head.rotation.x = 0.75;
       r.rig.rotation.z = -p.tilt * 0.3;
       r.rig.position.y = -0.7 + 0.1;
       break;
     }
+    case "chase": {
+      const ph = p.phase;
+      const a = Math.sin(ph);
+      const c = Math.cos(ph);
+      // aggressive reaching pursuit sprint (left arm reaches forward, right arm grips plasma baton)
+      set(
+        -0.55 - a * 0.85,
+        -0.35 + a * 0.9,
+        1.05 + Math.max(0, a) * 0.4,
+        1.15 + Math.max(0, -a) * 0.4,
+        a * 1.05,
+        -a * 1.05,
+        -(0.32 + 0.98 * Math.max(0, c)),
+        -(0.32 + 0.98 * Math.max(0, -c))
+      );
+      r.rig.position.y = -0.7 + Math.abs(Math.sin(ph)) * 0.08 - 0.02;
+      r.rig.rotation.x = -0.28;
+      r.torso.rotation.y = a * 0.22;
+      r.head.rotation.x = 0.18;
+      r.rig.rotation.z = -p.tilt * 0.24;
+      r.armL.rotation.z = -0.12;
+      r.armR.rotation.z = 0.22;
+      break;
+    }
+    case "catch": {
+      // chaser lunges forward, plants feet, grabs runner's shoulder & raises stun baton
+      const k = Math.min(1, Math.max(0, p.prog));
+      const lunge = Math.min(1, k / 0.32);
+      const slam = Math.max(0, (k - 0.32) / 0.68);
+      const e = slam * slam * (3 - 2 * slam);
+      set(
+        -1.25 * lunge - 0.08 * e,
+        -1.95 * lunge + 0.55 * e,
+        0.55 * lunge + 0.2 * e,
+        0.95 * lunge - 0.15 * e,
+        0.48 * lunge,
+        -0.52 * lunge,
+        -0.82 * lunge,
+        -0.32 * lunge
+      );
+      r.armL.rotation.z = 0.14 * e;
+      r.armR.rotation.z = 0.38 * lunge;
+      r.rig.rotation.x = -0.42 * (1 - 0.55 * e);
+      r.torso.rotation.y = -0.34 * e;
+      r.head.rotation.x = 0.12;
+      r.head.rotation.y = 0.15 * e;
+      r.rig.position.y = -0.7 - 0.08 * e;
+      break;
+    }
+    case "caught": {
+      // runner jolts backward, twists to look over shoulder at the Warden, arms flailing defensively
+      const k = Math.min(1, Math.max(0, p.prog));
+      const e = k * k * (3 - 2 * k);
+      const sq = Math.sin(p.t * 28) * 0.08 * e;
+      set(
+        -0.95 * e + sq,
+        -1.15 * e - sq,
+        1.15 * e,
+        1.2 * e,
+        0.42 * e,
+        -0.25 * e,
+        -1.05 * e,
+        -0.62 * e
+      );
+      r.armL.rotation.z = -0.72 * e;
+      r.armR.rotation.z = 0.72 * e;
+      r.pivot.rotation.y = 0.72 * e;
+      r.rig.rotation.x = 0.22 * e;
+      r.torso.rotation.y = 0.22 * e + sq;
+      r.head.rotation.y = 0.45 * e;
+      r.head.rotation.x = -0.18 * e;
+      r.rig.position.y = -0.7 - 0.14 * e;
+      break;
+    }
   }
 
   if (r.avatar) driveAvatar(r);
+
+  if (r.chaser) {
+    const ch = r.chaser;
+    const strobe = Math.floor(p.t * 14) % 2 === 0;
+    ch.beaconMat.color.setRGB(strobe ? 3.6 : 0.4, 0.25, strobe ? 0.5 : 3.4);
+    if (p.mode === "catch") {
+      const k = Math.min(1, Math.max(0, p.prog));
+      ch.drone.position.set(-0.92 + k * 0.32, 0.85 + Math.sin(p.t * 10) * 0.06, -0.2 - k * 1.15);
+      ch.drone.rotation.set(0.28, -0.35 * k, 0.15);
+    } else {
+      ch.drone.position.set(-0.92, 0.76 + Math.sin(p.t * 7) * 0.08, -0.2 + Math.cos(p.t * 5) * 0.12);
+      ch.drone.rotation.set(0.18, 0, Math.sin(p.t * 4) * 0.1);
+    }
+  }
 
   // cloth / plume flutter
   if (r.flutter.length) {
     const sp = Math.min(1, (p.speed ?? 0) / 30);
     const fly = p.mode === "fly" || p.mode === "dive" ? 0.7 : 0;
     r.flutter.forEach((o, i) => {
-      o.rotation.x = 0.12 + sp * 0.55 + fly + Math.sin(p.t * (8 + i * 1.7) + i) * (0.05 + sp * 0.12);
+      const kind = o.userData?.flutterKind;
+      const osc = Math.sin(p.t * (8 + i * 1.7) + i);
+      if (kind === "plume") {
+        o.rotation.x = 0.06 + sp * 0.25 + fly * 0.4 + osc * 0.04;
+      } else if (kind === "tail") {
+        o.rotation.y = Math.sin(p.t * (3.5 + sp * 4.5) + i) * 0.22;
+        o.rotation.x = -0.04 + sp * 0.22 + fly * 0.3;
+      } else {
+        // hanging cape / scarf / ninja headband tails point -Y, so negative X tilts backward (+Z)
+        o.rotation.x = -(0.12 + sp * 0.55 + fly + osc * (0.05 + sp * 0.12));
+      }
     });
   }
 

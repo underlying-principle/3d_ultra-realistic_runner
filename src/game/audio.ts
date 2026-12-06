@@ -76,6 +76,7 @@ export class AudioEngine extends SynthEngine {
   private lastHorn = -9;
   private muffled = false;
   private ticking = false;
+  private activeVoices = 0;
 
   // ------------------------------------------------------------------ setup
   init() {
@@ -164,12 +165,16 @@ export class AudioEngine extends SynthEngine {
   // ------------------------------------------------------------- sample playback
   private play(names: string | string[], o: PlayOpts = {}): boolean {
     const ctx = this.ctx;
-    if (!ctx || this.suspended) return false;
+    if (!ctx || this.suspended || this.activeVoices >= 28) return false;
     const n = Array.isArray(names) ? pickOne(names) : names;
     const buf = this.buffers.get(n);
     if (!buf) return false;
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    this.activeVoices++;
+    src.onended = () => {
+      if (this.activeVoices > 0) this.activeVoices--;
+    };
     const j = o.jitter ?? 0.06;
     src.playbackRate.value = (o.rate ?? 1) * (1 + (Math.random() * 2 - 1) * j);
     const g = ctx.createGain();
@@ -367,6 +372,30 @@ export class AudioEngine extends SynthEngine {
   /** creak / groan that telegraphs a hazard about to fail */
   creak() {
     this.play(["metalSheet3", "metalFall3"], { vol: 0.35, rate: 0.55, jitter: 0.1, rev: 0.2 });
+  }
+
+  caught() {
+    if (!this.play("slam3", { vol: 0.85, rate: 0.85 })) return super.caught();
+    this.play("hit5", { vol: 0.75, rate: 0.8, delay: 0.02 });
+    this.play("metalHit3", { vol: 0.5, rate: 0.9, delay: 0.05 });
+    this.play("err3", { vol: 0.45, rate: 0.78, delay: 0.1 });
+  }
+
+  edgeFall() {
+    if (!this.play("weird3", { vol: 0.7, rate: 0.65, rev: 0.35 })) return super.edgeFall();
+    this.play("tele2", { vol: 0.45, rate: 0.55, delay: 0.05 });
+    this.play("slice1", { vol: 0.4, rate: 0.55, delay: 0.1 });
+  }
+
+  explode() {
+    if (!this.play("explosion", { vol: 0.95, rate: 0.85 })) return super.explode();
+    this.play("sciExp1", { vol: 0.65, rate: 0.75, delay: 0.02 });
+    this.play("slam7", { vol: 0.75, rate: 0.7 });
+  }
+
+  zap() {
+    if (!this.play("laser1", { vol: 0.65, rate: 1.3 })) return super.zap();
+    this.play("sciExp1", { vol: 0.45, rate: 1.6, delay: 0.02 });
   }
 
   // ----------------------------------------------------- wheels + wind (speed bed)

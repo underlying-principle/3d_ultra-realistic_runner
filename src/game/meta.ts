@@ -47,6 +47,8 @@ export const RARITY: Record<Rarity, { label: string; color: string; weight: numb
 
 const LEVEL_AT = [0, 1, 3, 6, 11, 20];
 export const MAX_CARD_LEVEL = 5;
+export const MAX_CARD_COPIES = 20;
+export const DUPLICATE_CARD_COINS: Record<Rarity, number> = { common: 75, rare: 150, epic: 300, legendary: 600 };
 export const cardLevel = (copies: number) => {
   let l = 0;
   for (let i = 1; i < LEVEL_AT.length; i++) if (copies >= LEVEL_AT[i]) l = i;
@@ -56,7 +58,18 @@ export const nextLevelAt = (copies: number) => {
   const l = cardLevel(copies);
   return l >= MAX_CARD_LEVEL ? null : LEVEL_AT[l + 1];
 };
-export const cardById = (id: string) => CARDS.find((c) => c.id === id)!;
+export const cardById = (id: string) => CARDS.find((c) => c.id === id) ?? CARDS[0];
+
+/** adds card copies up to MAX_CARD_COPIES and converts overflow duplicates into bonus coins */
+export function awardCard(cards: Record<string, number>, id: string, amount = 1): { cards: Record<string, number>; added: number; bonusCoins: number } {
+  const cur = cards[id] ?? 0;
+  const room = Math.max(0, MAX_CARD_COPIES - cur);
+  const added = Math.min(amount, room);
+  const overflow = Math.max(0, amount - added);
+  const bonusCoins = overflow * DUPLICATE_CARD_COINS[cardById(id).rarity];
+  const next = added > 0 ? { ...cards, [id]: cur + added } : cards;
+  return { cards: next, added, bonusCoins };
+}
 
 export function rollCard(minRarity: Rarity = "common"): string {
   const order: Rarity[] = ["common", "rare", "epic", "legendary"];
@@ -83,8 +96,8 @@ export interface PackDef {
 }
 export const PACKS: PackDef[] = [
   { id: "bronze", name: "Bronze Pack", price: 400, count: 2, min: "common", color: "#c98550", blurb: "2 cards" },
-  { id: "silver", name: "Silver Pack", price: 1400, count: 3, min: "rare", color: "#c9d3e0", blurb: "3 cards · Rare+" },
-  { id: "gold", name: "Gold Pack", price: 3600, count: 4, min: "epic", color: "#ffc933", blurb: "4 cards · Epic+" },
+  { id: "silver", name: "Silver Pack", price: 1400, count: 3, min: "rare", color: "#c9d3e0", blurb: "3 cards · 1 Rare+" },
+  { id: "gold", name: "Gold Pack", price: 3600, count: 4, min: "epic", color: "#ffc933", blurb: "4 cards · 1 Epic+" },
 ];
 
 // ============================================================================
@@ -128,7 +141,7 @@ export const SHOP: ShopItem[] = [
   { id: "head1", name: "Head Start", icon: "🚀", price: 250, blurb: "Rocket launch at start", grant: { headstarts: 1 } },
   { id: "head5", name: "Head Start x5", icon: "🚀", price: 1000, blurb: "Save 20%", grant: { headstarts: 5 } },
   { id: "key1", name: "Key", icon: "🔑", price: 700, blurb: "Continue after a crash", grant: { keys: 1 } },
-  { id: "key3", name: "Keys x3", icon: "🔑", price: 1800, blurb: "Save 15%", grant: { keys: 3 } },
+  { id: "key3", name: "Keys x3", icon: "🔑", price: 1800, blurb: "Save 14%", grant: { keys: 3 } },
   { id: "box", name: "Mystery Box", icon: "🎁", price: 500, blurb: "Random loot!", grant: { box: 1 } },
 ];
 
@@ -157,8 +170,10 @@ export function grantReward(s: SaveData, r: Reward): Partial<SaveData> {
       return { boards: s.boards + r.amount };
     case "headstarts":
       return { headstarts: s.headstarts + r.amount };
-    case "card":
-      return { cards: { ...s.cards, [r.id!]: (s.cards[r.id!] ?? 0) + r.amount } };
+    case "card": {
+      const aw = awardCard(s.cards, r.id!, r.amount);
+      return aw.bonusCoins > 0 ? { cards: aw.cards, coins: s.coins + aw.bonusCoins } : { cards: aw.cards };
+    }
   }
 }
 
@@ -170,6 +185,7 @@ export interface MissionTpl {
   text: (n: number) => string;
   stat: string;
   base: number;
+  maxTarget?: number;
   mode: "sum" | "max";
   icon: string;
 }
@@ -186,7 +202,7 @@ export const MISSION_TPLS: MissionTpl[] = [
   { id: "rift", text: (n) => `Enter the Rift ${n} time${n > 1 ? "s" : ""}`, stat: "rift", base: 1, mode: "sum", icon: "🌀" },
   { id: "drill", text: (n) => `Dig underground ${n} time${n > 1 ? "s" : ""}`, stat: "drill", base: 1, mode: "sum", icon: "⛏️" },
   { id: "boxes", text: (n) => `Open ${n} mystery boxes`, stat: "boxes", base: 2, mode: "sum", icon: "🎁" },
-  { id: "flow", text: (n) => `Reach Flow x${n} in one run`, stat: "flowMax", base: 3, mode: "max", icon: "🌊" },
+  { id: "flow", text: (n) => `Reach Flow x${n} in one run`, stat: "flowMax", base: 3, maxTarget: 8, mode: "max", icon: "🌊" },
   { id: "score", text: (n) => `Score ${n} in a single run`, stat: "score", base: 8000, mode: "max", icon: "🏆" },
 ];
 
@@ -203,9 +219,10 @@ const roundNice = (n: number) => (n >= 1000 ? Math.round(n / 500) * 500 : n >= 1
 
 export function newMission(level: number, avoid: string[]): MissionSlot {
   const pool = MISSION_TPLS.filter((t) => !avoid.includes(t.id));
-  const t = pool[Math.floor(Math.random() * pool.length)];
+  const t = pool[Math.floor(Math.random() * pool.length)] ?? MISSION_TPLS[0];
   const k = 1 + (level - 1) * 0.35;
-  const target = Math.max(1, roundNice(t.base * k * (0.85 + Math.random() * 0.4)));
+  const raw = Math.max(1, roundNice(t.base * k * (0.85 + Math.random() * 0.4)));
+  const target = Math.min(t.maxTarget ?? Infinity, raw);
   return { tpl: t.id, target, progress: 0, done: false, coins: 120 + level * 40, keys: Math.random() < 0.25 ? 1 : 0 };
 }
 
@@ -232,11 +249,18 @@ export function applyRunStats(s: SaveData, stats: Record<string, number>): Missi
   const slots = s.missions.map((m) => ({ ...m }));
   for (const m of slots) {
     if (m.done) continue;
-    const t = MISSION_TPLS.find((x) => x.id === m.tpl)!;
+    const t = MISSION_TPLS.find((x) => x.id === m.tpl);
+    if (!t) {
+      m.done = true;
+      setDone++;
+      continue;
+    }
+    const target = Math.min(t.maxTarget ?? Infinity, Math.max(1, m.target));
+    m.target = target;
     const v = stats[t.stat] ?? 0;
     m.progress = t.mode === "max" ? Math.max(m.progress, v) : m.progress + v;
-    if (m.progress >= m.target) {
-      m.progress = m.target;
+    if (m.progress >= target) {
+      m.progress = target;
       m.done = true;
       coins += m.coins;
       keys += m.keys;
@@ -286,11 +310,14 @@ export const todayStr = () => {
 
 export function dailyState(s: SaveData) {
   const today = todayStr();
-  if (s.lastDaily === today) return { canClaim: false, day: s.dailyStreak % 7 };
+  if (s.lastDaily === today) {
+    const claimed = s.dailyStreak > 0 ? ((s.dailyStreak - 1) % 7) + 1 : 0;
+    return { canClaim: false, day: Math.max(0, claimed - 1), claimedCount: claimed };
+  }
   const last = s.lastDaily ? new Date(s.lastDaily.split("-").map(Number).join("/")) : null;
   const diff = last ? Math.round((new Date(today.split("-").join("/")).getTime() - last.getTime()) / 86400000) : 99;
   const streak = diff === 1 ? s.dailyStreak : 0;
-  return { canClaim: true, day: streak % 7 };
+  return { canClaim: true, day: streak % 7, claimedCount: streak % 7 };
 }
 
 export function claimDaily(s: SaveData): { save: Partial<SaveData>; rewards: Reward[] } {

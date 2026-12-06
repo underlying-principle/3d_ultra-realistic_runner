@@ -375,3 +375,201 @@ export function applyRepeat(t: THREE.Texture, x: number, y: number) {
   n.needsUpdate = true;
   return n;
 }
+
+export const makeBasalt = () => noiseTex(512, "#242228", ["#36333c", "#18171c", "#42393a", "#111014"], 91, { lines: true, n: 360 });
+
+export function makeLava(): { map: THREE.Texture; emissive: THREE.Texture } {
+  const S = 512;
+  const [c, g] = mk(S, S);
+  const [ec, eg] = mk(S, S);
+  const r = rng(108);
+  g.fillStyle = "#1c1314";
+  g.fillRect(0, 0, S, S);
+  eg.fillStyle = "#000000";
+  eg.fillRect(0, 0, S, S);
+
+  // molten magma pools
+  for (let i = 0; i < 140; i++) {
+    const x = r() * S, y = r() * S, rad = 10 + r() * 44;
+    const gr = g.createRadialGradient(x, y, 2, x, y, rad);
+    gr.addColorStop(0, "rgba(255,190,40,0.95)");
+    gr.addColorStop(0.45, "rgba(255,70,12,0.8)");
+    gr.addColorStop(1, "rgba(60,12,6,0)");
+    g.fillStyle = gr;
+    eg.fillStyle = gr;
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        g.beginPath(); g.arc(x + ox, y + oy, rad, 0, Math.PI * 2); g.fill();
+        eg.beginPath(); eg.arc(x + ox, y + oy, rad, 0, Math.PI * 2); eg.fill();
+      }
+    }
+  }
+  // cooled basalt crust islands over lava
+  for (let i = 0; i < 220; i++) {
+    const x = r() * S, y = r() * S, w = 14 + r() * 34, h = 10 + r() * 28;
+    g.fillStyle = r() < 0.5 ? "rgba(26,20,24,0.86)" : "rgba(42,32,34,0.82)";
+    eg.fillStyle = "rgba(0,0,0,0.88)";
+    g.fillRect(x, y, w, h);
+    eg.fillRect(x, y, w, h);
+  }
+  // bright glowing lava veins
+  for (let i = 0; i < 42; i++) {
+    const x0 = r() * S, y0 = r() * S;
+    const x1 = x0 + (r() - 0.5) * 140, y1 = y0 + (r() - 0.5) * 140;
+    const col = r() < 0.5 ? "rgba(255,215,70,0.92)" : "rgba(255,100,20,0.9)";
+    for (const ctx of [g, eg]) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.5 + r() * 3.5;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo((x0 + x1) * 0.5 + (r() - 0.5) * 35, (y0 + y1) * 0.5 + (r() - 0.5) * 35, x1, y1);
+      ctx.stroke();
+    }
+  }
+  return { map: toTex(c, { repeat: true }), emissive: toTex(ec, { repeat: true }) };
+}
+
+export const makeMossStone = () => noiseTex(512, "#466838", ["#5f7e44", "#2e4b28", "#7d8864", "#c67d9a"], 119, { n: 380, sp: 5000 });
+
+export function makeIndustrialDeck() {
+  const S = 512;
+  const [c, g] = mk(S, S);
+  const r = rng(133);
+  g.fillStyle = "#343942";
+  g.fillRect(0, 0, S, S);
+  // steel deck plates + rivets
+  for (let y = 0; y < S; y += 64) {
+    for (let x = 0; x < S; x += 64) {
+      g.fillStyle = `rgba(255,255,255,${0.02 + r() * 0.05})`;
+      g.fillRect(x + 2, y + 2, 60, 60);
+      g.strokeStyle = "rgba(10,12,16,0.55)";
+      g.lineWidth = 2;
+      g.strokeRect(x, y, 64, 64);
+      g.fillStyle = "rgba(180,190,205,0.28)";
+      for (const rx of [6, 56]) for (const ry of [6, 56]) g.fillRect(x + rx, y + ry, 3, 3);
+    }
+  }
+  // subtle rust/oil grime
+  for (let i = 0; i < 65; i++) {
+    g.fillStyle = r() < 0.5 ? `rgba(110,54,24,${0.05 + r() * 0.14})` : `rgba(12,14,18,${0.06 + r() * 0.16})`;
+    g.beginPath();
+    g.arc(r() * S, r() * S, 10 + r() * 32, 0, Math.PI * 2);
+    g.fill();
+  }
+  return toTex(c, { repeat: true });
+}
+
+export function makeAncientStone() {
+  const S = 512;
+  const [c, g] = mk(S, S);
+  const r = rng(157);
+  g.fillStyle = "#c8ab7b";
+  g.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y += 48) {
+    const off = (y / 48) % 2 ? 40 : 0;
+    for (let x = -40; x < S + 40; x += 80) {
+      const tint = Math.floor((r() - 0.5) * 24);
+      g.fillStyle = `rgb(${200 + tint},${171 + tint},${123 + tint})`;
+      g.fillRect(x + off + 2, y + 2, 76, 44);
+      g.strokeStyle = "rgba(70,52,28,0.45)";
+      g.lineWidth = 2;
+      g.strokeRect(x + off, y, 80, 48);
+    }
+  }
+  for (let i = 0; i < 65; i++) {
+    g.fillStyle = `rgba(74,116,58,${0.05 + r() * 0.14})`;
+    g.beginPath();
+    g.arc(r() * S, r() * S, 8 + r() * 26, 0, Math.PI * 2);
+    g.fill();
+  }
+  for (let i = 0; i < 4500; i++) {
+    g.fillStyle = r() < 0.5 ? `rgba(0,0,0,${r() * 0.16})` : `rgba(255,240,210,${r() * 0.14})`;
+    g.fillRect(r() * S, r() * S, 2, 2);
+  }
+  return toTex(c, { repeat: true });
+}
+
+export function makeCircuitVoid() {
+  const S = 512;
+  const [c, g] = mk(S, S);
+  const r = rng(211);
+  g.fillStyle = "#030b14";
+  g.fillRect(0, 0, S, S);
+  g.strokeStyle = "rgba(0, 225, 255, 0.28)";
+  g.lineWidth = 2;
+  for (let i = 0; i < S; i += 64) {
+    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.stroke();
+    g.beginPath(); g.moveTo(0, i); g.lineTo(S, i); g.stroke();
+  }
+  for (let i = 0; i < 48; i++) {
+    const x = Math.floor(r() * 16) * 32;
+    const y = Math.floor(r() * 16) * 32;
+    const horiz = r() < 0.5;
+    const len = (1 + Math.floor(r() * 5)) * 32;
+    g.strokeStyle = r() < 0.65 ? "rgba(35, 255, 195, 0.85)" : "rgba(53, 224, 255, 0.9)";
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(horiz ? x + len : x, horiz ? y : y + len);
+    g.stroke();
+    g.fillStyle = "#b8fff4";
+    g.beginPath();
+    g.arc(x, y, 4, 0, Math.PI * 2);
+    g.fill();
+  }
+  return toTex(c, { repeat: true });
+}
+
+export function makeStarMarble() {
+  const S = 512;
+  const [c, g] = mk(S, S);
+  const r = rng(251);
+  const gr = g.createLinearGradient(0, 0, S, S);
+  gr.addColorStop(0, "#0b0624");
+  gr.addColorStop(0.5, "#190c3f");
+  gr.addColorStop(1, "#091534");
+  g.fillStyle = gr;
+  g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 36; i++) {
+    g.strokeStyle = r() < 0.5 ? `rgba(255,205,95,${0.18 + r() * 0.25})` : `rgba(120,210,255,${0.18 + r() * 0.25})`;
+    g.lineWidth = 1.5 + r() * 3;
+    const y = r() * S;
+    g.beginPath();
+    g.moveTo(0, y);
+    g.bezierCurveTo(S * 0.3, y + (r() - 0.5) * 90, S * 0.7, y + (r() - 0.5) * 90, S, y);
+    g.stroke();
+  }
+  for (let i = 0; i < 220; i++) {
+    g.fillStyle = r() < 0.4 ? "rgba(255,220,130,0.85)" : "rgba(200,235,255,0.85)";
+    const s = 1 + r() * 2.5;
+    g.fillRect(r() * S, r() * S, s, s);
+  }
+  return toTex(c, { repeat: true });
+}
+
+export const makeIceFloor = () => noiseTex(512, "#8dc6e8", ["#bfe8ff", "#5c99c4", "#ffffff", "#4d86b8"], 271, { lines: true, n: 220, sp: 2400 });
+
+export function makeBulletLivery(bodyHex: string, stripeHex: string, accentHex: string) {
+  const W = 512;
+  const H = 256;
+  const [c, g] = mk(W, H);
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, bodyHex);
+  gr.addColorStop(0.55, bodyHex);
+  gr.addColorStop(1, "#1e222a");
+  g.fillStyle = gr;
+  g.fillRect(0, 0, W, H);
+  // sleek racing stripe
+  g.fillStyle = stripeHex;
+  g.fillRect(0, 146, W, 26);
+  g.fillStyle = accentHex;
+  g.fillRect(0, 174, W, 8);
+  // flush panoramic passenger windows
+  for (let x = 22; x < W - 24; x += 68) {
+    g.fillStyle = "#0e1522";
+    g.fillRect(x, 56, 52, 68);
+    g.fillStyle = "rgba(170,225,255,0.22)";
+    g.fillRect(x + 4, 60, 44, 18);
+  }
+  return toTex(c, { repeat: true });
+}

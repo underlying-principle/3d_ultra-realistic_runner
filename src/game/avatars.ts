@@ -44,13 +44,18 @@ export interface AvatarRig {
   model: THREE.Group;
   bones: Record<string, THREE.Bone | undefined>;
   rest: Record<string, THREE.Quaternion>;
-  /** rotates the bone's rest direction onto "hanging straight down" */
+  /** rotates each limb segment's rest direction onto "hanging straight down" */
   armNeutral: { L: THREE.Quaternion; R: THREE.Quaternion };
+  foreNeutral: { L: THREE.Quaternion; R: THREE.Quaternion };
+  handNeutral: { L: THREE.Quaternion; R: THREE.Quaternion };
+  torsoMount: THREE.Group;
+  handRMount: THREE.Group;
 }
 
 const BONE_NAMES = [
   "Hips", "Spine", "Spine1", "Spine2", "Neck", "Head",
-  "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand",
+  "LeftArm", "LeftForeArm", "LeftHand", "LeftHandMiddle1",
+  "RightArm", "RightForeArm", "RightHand", "RightHandMiddle1",
   "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot", "HeadTop_End",
 ];
 
@@ -149,16 +154,24 @@ void main() {`
         m.customProgramCacheKey = () => `avF${def.name}`;
         m.metalness = def.metal ? 0.6 : Math.min(m.metalness, 0.1);
         m.roughness = Math.max(0.55, m.roughness);
-      } else if (n.includes("Visor") || mesh.name.toLowerCase().includes("visor")) {
+      } else if (mesh.name.toLowerCase().includes("visor")) {
         m.color.set(def.accent);
         m.emissive.set(def.accent);
-        m.emissiveIntensity = 0.35;
+        m.emissiveIntensity = def.name === "WARDEN" ? 1.4 : 0.35;
       } else {
         const t = new THREE.Color(def.hoodie);
         if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
-        m.color.copy(def.name === "SHADE" ? new THREE.Color(0x2a2c34) : t.lerp(new THREE.Color(0xffffff), 0.45));
-        m.metalness = def.metal ? 0.65 : 0.05;
-        m.roughness = def.metal ? 0.38 : 0.7;
+        m.color.copy(
+          def.name === "SHADE"
+            ? new THREE.Color(0x2a2c34)
+            : def.name === "WARDEN"
+              ? new THREE.Color(0x524278)
+              : t.lerp(new THREE.Color(0xffffff), 0.45)
+        );
+        m.emissive.setHex(0x000000);
+        m.emissiveIntensity = 0;
+        m.metalness = def.metal ? 0.68 : 0.05;
+        m.roughness = def.metal ? 0.34 : 0.7;
       }
       if (def.ghost) {
         m.transparent = true;
@@ -184,7 +197,8 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const model = new THREE.Group();
   const inst = cloneSkinned(store[kind]!) as THREE.Group;
   model.add(inst);
-  model.rotation.y = Math.PI; // the glTF characters face +Z, the runner faces -Z
+  // male (RPM) and female (Mixamo Michelle) natively face +Z, whereas soldier already faces -Z
+  model.rotation.y = kind === "soldier" ? 0 : Math.PI;
   rig.add(model);
 
   const hat = def.hat ?? "cap";
@@ -258,6 +272,11 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
     return q;
   };
   const armNeutral = { L: neutral("LeftArm", "LeftForeArm"), R: neutral("RightArm", "RightForeArm") };
+  const foreNeutral = { L: neutral("LeftForeArm", "LeftHand"), R: neutral("RightForeArm", "RightHand") };
+  const handNeutral = {
+    L: bones.LeftHandMiddle1 ? neutral("LeftHand", "LeftHandMiddle1") : foreNeutral.L,
+    R: bones.RightHandMiddle1 ? neutral("RightHand", "RightHandMiddle1") : foreNeutral.R,
+  };
 
   // anchors so accessories keep working in the old "rig" coordinate system
   const anchorFor = (bone: THREE.Bone | undefined, posRig: THREE.Vector3, key: string, fit = 1) => {
@@ -282,6 +301,8 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const headCenter = hp.clone().lerp(ht, 0.45);
   const headAnchor = anchorFor(bones.Head, headCenter, "Head", cfg.hat * body.head);
   const torsoAnchor = anchorFor(bones.Spine2, new THREE.Vector3(0, 0, 0), "Spine2", 1);
+  const handRPos = bones.RightHand ? wp(bones.RightHand) : new THREE.Vector3(0.32, 0.85, 0);
+  const handRMount = anchorFor(bones.RightHand, handRPos, "RightHand", 1);
 
   const parts: THREE.Mesh[] = [];
   const reg = (m: THREE.Mesh) => {
@@ -360,16 +381,16 @@ export function buildAvatarRunner(def: SkinDef, kind: AvatarKind): Runner {
   const mk = () => new THREE.Group();
   return {
     root, pivot, rig, torso: new THREE.Mesh(), head: mk(),
-    armL: mk(), armR: mk(), foreL: mk(), foreR: mk(),
+    armL: mk(), armR: mk(), foreL: mk(), foreR: mk(), handL: mk(), handR: mk(),
     legL: mk(), legR: mk(), shinL: mk(), shinR: mk(),
     jet, flames, parts, flutter, board, chute,
-    avatar: { kind, model, bones, rest, armNeutral },
+    avatar: { kind, model, bones, rest, armNeutral, foreNeutral, handNeutral, torsoMount: torsoAnchor, handRMount },
   };
 }
 
 const E = new THREE.Euler();
 const I = new THREE.Quaternion();
-const eul = (o: THREE.Object3D) => new THREE.Quaternion().setFromEuler(E.set(o.rotation.x, o.rotation.y, o.rotation.z, "XYZ"));
+const eul = (o: THREE.Object3D) => new THREE.Quaternion().copy(o.quaternion);
 const qp = new THREE.Quaternion();
 const qt = new THREE.Quaternion();
 
@@ -403,12 +424,15 @@ export function driveAvatar(r: Runner) {
     const nm = side === "L" ? "Left" : "Right";
     const A = side === "L" ? r.armL : r.armR;
     const F = side === "L" ? r.foreL : r.foreR;
+    const H = side === "L" ? r.handL : r.handR;
     const nq = av.armNeutral[side];
+    const fnq = av.foreNeutral[side];
+    const hnq = av.handNeutral[side];
     const base = Wt.clone().multiply(eul(A));
     set(nm + "Arm", base.clone().multiply(nq));
-    const fore = base.clone().multiply(eul(F)).multiply(nq);
-    set(nm + "ForeArm", fore);
-    set(nm + "Hand", fore);
+    const fore = base.clone().multiply(eul(F));
+    set(nm + "ForeArm", fore.clone().multiply(fnq));
+    set(nm + "Hand", H ? fore.clone().multiply(eul(H)).multiply(hnq) : fore.clone().multiply(hnq));
 
     const L = side === "L" ? r.legL : r.legR;
     const S = side === "L" ? r.shinL : r.shinR;

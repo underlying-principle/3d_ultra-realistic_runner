@@ -6,7 +6,7 @@ import * as T2 from "./textures2";
 import * as TX from "./textures";
 
 type Rand = () => number;
-export type Weather = "none" | "snow" | "rain" | "dust" | "motes" | "embers" | "leaves" | "storm";
+export type Weather = "none" | "snow" | "rain" | "dust" | "motes" | "embers" | "leaves" | "storm" | "petals" | "matrix" | "stardust";
 
 export interface BiomeInfo {
   id: string;
@@ -21,24 +21,40 @@ export interface BiomeInfo {
   dark: number; // 0..1 baseline darkness (caves)
   sky?: { top: number; mid: number; hor: number; k: number; keepNight?: boolean };
   camMax?: number;
+  edgeFall?: boolean;
+  hideGround?: boolean;
+  keepFogColor?: boolean;
+  isRiftDim?: boolean;
+  isUnderground?: boolean;
 }
 
 export const BIOMES: Record<string, BiomeInfo> = {
   city: { id: "city", name: "METRO CITY", fog: 0xffc58a, fogK: 0, blocks: [0, 1, 2, 5], lows: [0, 1, 5], overs: [0, 1], tunnel: 0, weather: "none", dark: 0 },
+  volcano: { id: "volcano", name: "MAGMA GORGE", fog: 0xff5a1a, fogK: 0.72, blocks: [3, 6, 5], lows: [3, 1, 5], overs: [1, 0], tunnel: 1, weather: "embers", dark: 0.22, keepFogColor: true, sky: { top: 0x1a0808, mid: 0x7c1d0b, hor: 0xff621a, k: 0.78, keepNight: true } },
+  sakura: { id: "sakura", name: "SAKURA SHRINE", fog: 0xf4c2d4, fogK: 0.45, blocks: [5, 3, 2], lows: [2, 5, 3], overs: [2, 1], tunnel: 1, weather: "petals", dark: 0, sky: { top: 0x3b6dc4, mid: 0xeea2c0, hor: 0xffe4ec, k: 0.48 } },
   desert: { id: "desert", name: "DESERT CANYON", fog: 0xe8b27a, fogK: 0.55, blocks: [3, 5, 2], lows: [3, 1, 5], overs: [1, 0], tunnel: 3, weather: "dust", dark: 0, sky: { top: 0x3a7ad0, mid: 0xf2b27a, hor: 0xf7d2a2, k: 0.45 } },
-  harbor: { id: "harbor", name: "HARBOR DOCKS", fog: 0x9fb7c9, fogK: 0.4, blocks: [0, 1, 2, 5], lows: [0, 5, 1], overs: [1, 0], tunnel: 0, weather: "none", dark: 0, sky: { top: 0x2e6cb8, mid: 0x8fb8d8, hor: 0xcfe0ea, k: 0.35 } },
+  foundry: { id: "foundry", name: "STEEL FOUNDRY", fog: 0x9c6238, fogK: 0.62, blocks: [0, 1, 5, 6], lows: [0, 1, 5], overs: [1, 0], tunnel: 0, weather: "embers", dark: 0.18, keepFogColor: true, sky: { top: 0x181c26, mid: 0x563928, hor: 0xc26e32, k: 0.65, keepNight: true } },
+  ruins: { id: "ruins", name: "GOLDEN CITADEL", fog: 0xe8c78c, fogK: 0.5, blocks: [3, 5, 7], lows: [3, 2, 5], overs: [2, 1], tunnel: 3, weather: "motes", dark: 0, sky: { top: 0x2268b8, mid: 0xd9b378, hor: 0xfae2b0, k: 0.42 } },
+  harbor: { id: "harbor", name: "HARBOR DOCKS", fog: 0x9fb7c9, fogK: 0.4, blocks: [0, 1, 2, 5], lows: [0, 5, 1], overs: [1, 0], tunnel: 0, weather: "none", dark: 0, hideGround: true, sky: { top: 0x2e6cb8, mid: 0x8fb8d8, hor: 0xcfe0ea, k: 0.35 } },
   snow: { id: "snow", name: "FROZEN PEAKS", fog: 0xcfdcea, fogK: 0.6, blocks: [4, 3, 5], lows: [4, 3, 2], overs: [3, 1], tunnel: 1, weather: "snow", dark: 0, sky: { top: 0x5a86c0, mid: 0xb9cfe6, hor: 0xe6eef7, k: 0.5 } },
   jungle: { id: "jungle", name: "EMERALD JUNGLE", fog: 0x8fb590, fogK: 0.5, blocks: [3, 5, 2], lows: [2, 3, 5], overs: [2, 1], tunnel: 1, weather: "motes", dark: 0.08, sky: { top: 0x2f7a8a, mid: 0x8fcab0, hor: 0xcfe8c0, k: 0.45 } },
-  neon: { id: "neon", name: "NEON CITY", fog: 0x6a2a8a, fogK: 0.65, blocks: [0, 1, 7], lows: [0, 6, 5], overs: [4, 0], tunnel: 2, weather: "rain", dark: 0.25, sky: { top: 0x0a0420, mid: 0x4a1670, hor: 0xff3fa0, k: 0.7, keepNight: true } },
-  bridge: { id: "bridge", name: "GRAND BRIDGE", fog: 0xb8cde0, fogK: 0.4, blocks: [0, 1, 5], lows: [0, 1, 5], overs: [1, 0], tunnel: 0, weather: "none", dark: 0, sky: { top: 0x2f78d8, mid: 0x86bdf0, hor: 0xdcefff, k: 0.3 } },
-  sky: { id: "sky", name: "SKY RAIL", fog: 0xe3ecff, fogK: 0.6, blocks: [0, 5, 7], lows: [0, 1, 6], overs: [4, 0], tunnel: 2, weather: "none", dark: 0, sky: { top: 0x1f64d0, mid: 0x8cc8ff, hor: 0xf5f9ff, k: 0.6 } },
-  mine: { id: "mine", name: "THE UNDERGROUND", fog: 0x120a1c, fogK: 0.9, blocks: [6, 3, 5], lows: [6, 3, 5], overs: [1, 2], tunnel: 1, weather: "embers", dark: 0.7, sky: { top: 0x040208, mid: 0x0a0612, hor: 0x120a1c, k: 1, keepNight: true }, camMax: 5.4 },
-  rift: { id: "rift", name: "THE RIFT", fog: 0x2a0f5a, fogK: 0.85, blocks: [7, 4, 3], lows: [6, 6, 3], overs: [4, 4], tunnel: 2, weather: "motes", dark: 0.15, sky: { top: 0x10043a, mid: 0x5a1fb0, hor: 0xff4fd0, k: 0.92, keepNight: true } },
+  neon: { id: "neon", name: "NEON CITY", fog: 0x6a2a8a, fogK: 0.65, blocks: [0, 1, 7], lows: [0, 6, 5], overs: [4, 0], tunnel: 2, weather: "rain", dark: 0.25, keepFogColor: true, sky: { top: 0x0a0420, mid: 0x4a1670, hor: 0xff3fa0, k: 0.7, keepNight: true } },
+  bridge: { id: "bridge", name: "GRAND BRIDGE", fog: 0xb8cde0, fogK: 0.4, blocks: [0, 1, 5], lows: [0, 1, 5], overs: [1, 0], tunnel: 0, weather: "none", dark: 0, hideGround: true, sky: { top: 0x2f78d8, mid: 0x86bdf0, hor: 0xdcefff, k: 0.3 } },
+  sky: { id: "sky", name: "SKY RAIL", fog: 0xe3ecff, fogK: 0.6, blocks: [0, 5, 7], lows: [0, 1, 6], overs: [4, 0], tunnel: 2, weather: "none", dark: 0, hideGround: true, sky: { top: 0x1f64d0, mid: 0x8cc8ff, hor: 0xf5f9ff, k: 0.6 } },
   autumn: { id: "autumn", name: "AUTUMN VALE", fog: 0xd4956a, fogK: 0.5, blocks: [3, 5, 2], lows: [2, 3, 5], overs: [2, 1], tunnel: 1, weather: "leaves", dark: 0, sky: { top: 0x3a6ab0, mid: 0xd4956a, hor: 0xf0c090, k: 0.45 } },
-  storm: { id: "storm", name: "STORM COAST", fog: 0x4a5a6a, fogK: 0.65, blocks: [0, 1, 2, 5], lows: [0, 5, 1], overs: [1, 0], tunnel: 0, weather: "storm", dark: 0.2, sky: { top: 0x1a2a3a, mid: 0x3a4a5a, hor: 0x5a6a7a, k: 0.6 } },
+  storm: { id: "storm", name: "STORM COAST", fog: 0x4a5a6a, fogK: 0.65, blocks: [0, 1, 2, 5], lows: [0, 5, 1], overs: [1, 0], tunnel: 0, weather: "storm", dark: 0.2, hideGround: true, sky: { top: 0x1a2a3a, mid: 0x3a4a5a, hor: 0x5a6a7a, k: 0.6 } },
+  // underground dimensions (no edge fall)
+  mine: { id: "mine", name: "THE UNDERGROUND", fog: 0x120a1c, fogK: 0.9, blocks: [6, 3, 5], lows: [6, 3, 5], overs: [1, 2], tunnel: 1, weather: "embers", dark: 0.7, keepFogColor: true, isUnderground: true, sky: { top: 0x040208, mid: 0x0a0612, hor: 0x120a1c, k: 1, keepNight: true }, camMax: 5.4 },
+  icecave: { id: "icecave", name: "CRYO CAVERN", fog: 0x0b223a, fogK: 0.88, blocks: [4, 7, 3], lows: [4, 6, 3], overs: [3, 4], tunnel: 1, weather: "snow", dark: 0.56, keepFogColor: true, isUnderground: true, sky: { top: 0x030c18, mid: 0x0b2442, hor: 0x1b4b75, k: 1, keepNight: true }, camMax: 5.4 },
+  // rift dimensions (open void edge — player can fall off!)
+  rift: { id: "rift", name: "THE RIFT", fog: 0x2a0f5a, fogK: 0.85, blocks: [7, 4, 3], lows: [6, 6, 3], overs: [4, 4], tunnel: 2, weather: "motes", dark: 0.15, edgeFall: true, hideGround: true, keepFogColor: true, isRiftDim: true, sky: { top: 0x10043a, mid: 0x5a1fb0, hor: 0xff4fd0, k: 0.92, keepNight: true } },
+  cyber: { id: "cyber", name: "QUANTUM MATRIX", fog: 0x06243a, fogK: 0.85, blocks: [7, 0, 1], lows: [6, 0, 5], overs: [4, 4], tunnel: 2, weather: "matrix", dark: 0.2, edgeFall: true, hideGround: true, keepFogColor: true, isRiftDim: true, sky: { top: 0x020814, mid: 0x052840, hor: 0x18e0c8, k: 0.9, keepNight: true } },
+  astral: { id: "astral", name: "ASTRAL COSMOS", fog: 0x1a0b3a, fogK: 0.82, blocks: [7, 3, 4], lows: [6, 3, 4], overs: [4, 4], tunnel: 2, weather: "stardust", dark: 0.12, edgeFall: true, hideGround: true, keepFogColor: true, isRiftDim: true, sky: { top: 0x02010c, mid: 0x180e48, hor: 0x7042c8, k: 0.95, keepNight: true } },
 };
 
-export const ZONES = ["city", "desert", "harbor", "snow", "jungle", "neon", "bridge", "sky", "autumn", "storm"];
+export const ZONES = ["city", "volcano", "sakura", "neon", "foundry", "ruins", "desert", "snow", "harbor", "jungle", "bridge", "sky", "autumn", "storm"];
+export const RIFT_DIMS = ["rift", "cyber", "astral"] as const;
+export const UNDER_DIMS = ["mine", "icecave"] as const;
 export const ZONE_LEN = 1100;
 
 const col = (c: number) => new THREE.Color(c);
@@ -76,7 +92,16 @@ export class World {
   private matNeon: THREE.MeshBasicMaterial[] = [];
   private contMats: THREE.MeshStandardMaterial[] = [];
   private matVoid: THREE.MeshStandardMaterial;
-  private matGlass = new THREE.MeshStandardMaterial({ color: 0x150a30, roughness: 0.2, metalness: 0.8, emissive: 0x4a1fb0, emissiveIntensity: 0.55 });
+  private matGlass = new THREE.MeshStandardMaterial({ color: 0x150a30, roughness: 0.15, metalness: 0.85, emissive: 0x4a1fb0, emissiveIntensity: 0.65 });
+  private matCyberGlass = new THREE.MeshStandardMaterial({ color: 0x041a24, roughness: 0.12, metalness: 0.9, emissive: 0x0cb0a8, emissiveIntensity: 0.55 });
+  private matAstralGlass = new THREE.MeshStandardMaterial({ color: 0x160c36, roughness: 0.14, metalness: 0.85, emissive: 0x6a38d0, emissiveIntensity: 0.5 });
+  private matLava: THREE.MeshStandardMaterial;
+  private matBasalt: THREE.MeshStandardMaterial;
+  private matAncient: THREE.MeshStandardMaterial;
+  private matCircuitVoid: THREE.MeshStandardMaterial;
+  private matStarVoid: THREE.MeshStandardMaterial;
+  private matIceCavern: THREE.MeshStandardMaterial;
+  private matFoundryWall: THREE.MeshStandardMaterial;
   private signMats: THREE.MeshBasicMaterial[] = [];
   private glow: THREE.Texture;
   private glowMats = new Map<number, THREE.SpriteMaterial>();
@@ -84,6 +109,10 @@ export class World {
   constructor(private a: Assets, private p: Props) {
     const rep = (t: THREE.Texture, x: number, y: number) => T2.applyRepeat(t, x, y);
     const mkG = (map: THREE.Texture, rough = 1, color = 0xffffff) => new THREE.MeshStandardMaterial({ map, roughness: rough, color });
+    const basaltTex = T2.makeBasalt();
+    const industrialTex = T2.makeIndustrialDeck();
+    const ancientTex = T2.makeAncientStone();
+    const iceTex = T2.makeIceFloor();
     this.groundMats = {
       desert: mkG(rep(T2.makeSand(), 15, 5), 1),
       snow: mkG(rep(T2.makeSnow(), 15, 5), 0.9),
@@ -91,7 +120,22 @@ export class World {
       mine: mkG(rep(T2.makeRock(41, "#4a4038"), 12, 4), 1, 0xaaaaaa),
       harbor: new THREE.MeshStandardMaterial({ map: rep(TX.makeConcrete(9, "#7d7a74"), 14, 5), roughness: 0.55, metalness: 0.1 }),
       neon: new THREE.MeshStandardMaterial({ map: rep(T2.makeVoidFloor(), 18, 6), roughness: 0.25, metalness: 0.7, emissive: 0xffffff, emissiveMap: rep(T2.makeVoidFloor(), 18, 6), emissiveIntensity: 0.55, color: 0x2a2036 }),
+      volcano: mkG(rep(basaltTex, 16, 6), 0.92),
+      sakura: mkG(rep(T2.makeMossStone(), 15, 5), 0.96),
+      foundry: new THREE.MeshStandardMaterial({ map: rep(industrialTex, 18, 6), roughness: 0.48, metalness: 0.55 }),
+      ruins: mkG(rep(ancientTex, 16, 5), 0.92),
+      icecave: new THREE.MeshStandardMaterial({ map: rep(iceTex, 14, 5), roughness: 0.18, metalness: 0.15, emissive: 0x123e68, emissiveIntensity: 0.35 }),
     };
+    const lava = T2.makeLava();
+    this.matLava = new THREE.MeshStandardMaterial({ map: rep(lava.map, 10, 4), emissive: new THREE.Color(0xff9a3a), emissiveMap: rep(lava.emissive, 10, 4), emissiveIntensity: 2.1, roughness: 0.35 });
+    this.matBasalt = new THREE.MeshStandardMaterial({ map: rep(basaltTex, 4, 3), roughness: 0.95 });
+    this.matAncient = new THREE.MeshStandardMaterial({ map: rep(ancientTex, 3, 3), roughness: 0.9 });
+    this.matFoundryWall = new THREE.MeshStandardMaterial({ map: rep(industrialTex, 4, 4), roughness: 0.45, metalness: 0.65 });
+    const cv = T2.makeCircuitVoid();
+    this.matCircuitVoid = new THREE.MeshStandardMaterial({ map: rep(cv, 36, 36), roughness: 0.25, metalness: 0.6, emissive: 0xffffff, emissiveMap: rep(cv, 36, 36), emissiveIntensity: 1.05 });
+    const sv = T2.makeStarMarble();
+    this.matStarVoid = new THREE.MeshStandardMaterial({ map: rep(sv, 24, 24), roughness: 0.3, metalness: 0.4, emissive: 0x9a7aff, emissiveMap: rep(sv, 24, 24), emissiveIntensity: 0.85 });
+    this.matIceCavern = new THREE.MeshStandardMaterial({ map: rep(iceTex, 0.16, 0.16), roughness: 0.16, metalness: 0.2, emissive: 0x1a588a, emissiveIntensity: 0.38, side: THREE.DoubleSide });
     this.matWater = new THREE.MeshStandardMaterial({ map: rep(T2.makeWater(), 14, 6), roughness: 0.08, metalness: 0.4, envMapIntensity: 1.8, color: 0xbfe4ff });
     this.matMesa = new THREE.MeshStandardMaterial({ map: rep(T2.makeSandstone(), 3, 3), roughness: 0.95 });
     this.matMountain = new THREE.MeshStandardMaterial({ map: rep(T2.makeRock(60, "#6d7280"), 4, 3), roughness: 0.95 });
@@ -270,6 +314,54 @@ export class World {
     });
   }
 
+  private sakuraTree(v: number) {
+    return this.memo(`sak${v}`, () => {
+      const parts: Array<[THREE.BufferGeometry, number]> = [
+        [T(new THREE.CylinderGeometry(0.24, 0.44, 5 + v, 8), 0, 2.5 + v * 0.5, 0), 0x3b2720],
+        [T(new THREE.CylinderGeometry(0.14, 0.22, 2.2, 6).rotateZ(0.55), -0.8, 4.2 + v, 0.2), 0x3b2720],
+        [T(new THREE.CylinderGeometry(0.14, 0.22, 2.2, 6).rotateZ(-0.55), 0.8, 4.4 + v, -0.2), 0x3b2720],
+      ];
+      const pinks = [0xffa7c4, 0xffc6da, 0xff8bb2, 0xffe0ec];
+      for (let i = 0; i < 5; i++) {
+        const s = new THREE.SphereGeometry(1.55 + (i % 2) * 0.45, 10, 8);
+        s.scale(1.3, 0.72, 1.25);
+        const a = (i / 5) * Math.PI * 2;
+        parts.push([T(s, Math.cos(a) * 1.15, 5.2 + v + (i % 2) * 0.65, Math.sin(a) * 1.15), pinks[i % pinks.length]]);
+      }
+      return colored(parts);
+    });
+  }
+
+  private toriiGeo() {
+    return this.memo("torii", () => {
+      const c = 0xc92424, dk = 0x1a171c;
+      const parts: Array<[THREE.BufferGeometry, number]> = [
+        [T(new THREE.CylinderGeometry(0.24, 0.3, 6.2, 10), -2.4, 3.1, 0), c],
+        [T(new THREE.CylinderGeometry(0.24, 0.3, 6.2, 10), 2.4, 3.1, 0), c],
+        [T(new THREE.BoxGeometry(0.75, 0.5, 0.75), -2.4, 0.25, 0), dk],
+        [T(new THREE.BoxGeometry(0.75, 0.5, 0.75), 2.4, 0.25, 0), dk],
+        [T(new THREE.BoxGeometry(6.6, 0.42, 0.42), 0, 6.2, 0), c],
+        [T(new THREE.BoxGeometry(7.2, 0.3, 0.54), 0, 6.5, 0), dk],
+        [T(new THREE.BoxGeometry(5.6, 0.28, 0.28), 0, 5.1, 0), c],
+        [T(new THREE.BoxGeometry(0.42, 0.9, 0.36), 0, 5.65, 0), dk],
+      ];
+      return colored(parts);
+    });
+  }
+
+  private ruinedPillar() {
+    return this.memo("rpil", () => {
+      const c = 0xd6b886, dk = 0x9c8256, moss = 0x4c783c;
+      const parts: Array<[THREE.BufferGeometry, number]> = [
+        [T(new THREE.BoxGeometry(1.8, 0.6, 1.8), 0, 0.3, 0), dk],
+        [T(new THREE.CylinderGeometry(0.6, 0.68, 7.2, 12), 0, 4.2, 0), c],
+        [T(new THREE.BoxGeometry(1.7, 0.5, 1.7), 0, 7.9, 0), dk],
+        [T(new THREE.SphereGeometry(0.55, 8, 6), 0.4, 0.65, 0.4), moss],
+      ];
+      return colored(parts);
+    });
+  }
+
   // ===================================================================== helpers
   private scatter(r: Rand, n: number, x0: number, x1: number, fn: (x: number, z: number, side: number) => void) {
     for (const side of [-1, 1]) for (let i = 0; i < n; i++) fn(side * (x0 + r() * (x1 - x0)), (r() - 0.5) * CHUNK_LEN, side);
@@ -304,12 +396,20 @@ export class World {
     const n = (v: number) => Math.max(1, Math.round(v * qk));
     if (ground) {
       const gm = this.groundFor(id);
-      ground.visible = !(id === "harbor" || id === "bridge" || id === "sky" || id === "rift");
+      ground.visible = !BIOMES[id]?.hideGround;
       ground.material = gm ?? this.a.matGround;
     }
     switch (id) {
       case "desert":
         return this.desert(decor, r, n);
+      case "volcano":
+        return this.volcano(decor, r, n);
+      case "sakura":
+        return this.sakura(decor, r, n);
+      case "foundry":
+        return this.foundry(decor, r, n);
+      case "ruins":
+        return this.ruins(decor, r, n);
       case "snow":
         return this.snow(decor, r, n);
       case "jungle":
@@ -324,8 +424,14 @@ export class World {
         return this.skyrail(decor, r, n);
       case "mine":
         return this.mine(decor, r, n);
+      case "icecave":
+        return this.icecave(decor, r, n);
       case "rift":
         return this.rift(decor, r, n);
+      case "cyber":
+        return this.cyber(decor, r, n);
+      case "astral":
+        return this.astral(decor, r, n);
       case "autumn":
         return this.autumn(decor, r, n);
       case "storm":
@@ -597,6 +703,18 @@ export class World {
       const edge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, CHUNK_LEN), this.matNeon[s < 0 ? 1 : 3]);
       edge.position.set(s * 5.5, 0.12, 0);
       decor.add(edge);
+      // safety glass + steel guardrails so Sky Rail clearly has no edge fall
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, CHUNK_LEN), this.a.matSteel);
+      railTop.position.set(s * 5.35, 1.15, 0);
+      decor.add(railTop);
+      const glassWall = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.95, CHUNK_LEN), this.p.matIce);
+      glassWall.position.set(s * 5.35, 0.62, 0);
+      decor.add(glassWall);
+      for (let z = -15; z <= 15; z += 10) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.25, 0.18), this.a.matSteel);
+        post.position.set(s * 5.35, 0.6, z);
+        decor.add(post);
+      }
     }
     // clouds below + beside
     for (let i = 0; i < n(7); i++) {
@@ -692,13 +810,13 @@ export class World {
   }
 
   private rift(decor: THREE.Group, r: Rand, n: (v: number) => number) {
-    // glass deck for the floating track
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.5, CHUNK_LEN), this.matGlass);
-    deck.position.set(0, -0.27, 0);
+    // narrow floating glass deck (width 8.2m -> clean open void right outside lane 0 & lane 2)
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.5, CHUNK_LEN), this.matGlass);
+    deck.position.set(0, -0.26, 0);
     decor.add(deck);
     for (const s of [-1, 1]) {
       const e = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, CHUNK_LEN), this.matNeon[s < 0 ? 1 : 0]);
-      e.position.set(s * 5.6, 0.0, 0);
+      e.position.set(s * 4.12, 0.04, 0);
       decor.add(e);
     }
     const floor = this.plane(decor, this.matVoid, 260, 0, -34, 0);
@@ -728,6 +846,272 @@ export class World {
       this.sprite(decor, 0xb06aff, s * 4, x, y + s * 0.6, z, 0.35);
     }
     for (let i = 0; i < 3; i++) this.sprite(decor, [0xff4fd0, 0x35e0ff, 0x8a5aff][i], 60 + r() * 60, (r() - 0.5) * 220, 20 + r() * 50, (r() - 0.5) * CHUNK_LEN - 40, 0.25);
+  }
+
+  private cyber(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // holographic floating matrix bridge (open edges at +/- 4.1m)
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.48, CHUNK_LEN), this.matCyberGlass);
+    deck.position.set(0, -0.25, 0);
+    decor.add(deck);
+    const cyberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 3.2, 2.4), toneMapped: false });
+    for (const s of [-1, 1]) {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, CHUNK_LEN), s < 0 ? cyberMat : this.matNeon[1]);
+      e.position.set(s * 4.12, 0.04, 0);
+      decor.add(e);
+    }
+    const floor = this.plane(decor, this.matCircuitVoid, 260, 0, -36, 0);
+    floor.geometry = new THREE.PlaneGeometry(260, CHUNK_LEN).rotateX(-Math.PI / 2);
+    floor.geometry.userData.own = true;
+    // overhead hexagonal data arches
+    for (let z = -12; z <= 12; z += 24) {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.14, 6, 6), cyberMat);
+      arch.position.set(0, 3.4, z);
+      decor.add(arch);
+    }
+    // floating data monoliths
+    for (let i = 0; i < n(6); i++) {
+      const side = r() < 0.5 ? -1 : 1;
+      const x = side * (11 + r() * 34);
+      const h = 14 + r() * 36;
+      const y = -18 + r() * 24;
+      const z = (r() - 0.5) * CHUNK_LEN;
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(3.2 + r() * 2.5, h, 3.2 + r() * 2.5), this.matCyberGlass);
+      tower.position.set(x, y, z);
+      decor.add(tower);
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.18, h * 0.85, 0.18), r() < 0.5 ? cyberMat : this.matNeon[1]);
+      strip.position.set(x - side * 1.7, y, z);
+      decor.add(strip);
+      this.sprite(decor, 0x22ffd0, 12, x, y + h * 0.4, z, 0.35);
+    }
+  }
+
+  private astral(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // iridescent celestial bridge (open edges at +/- 4.1m)
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.5, CHUNK_LEN), this.matAstralGlass);
+    deck.position.set(0, -0.26, 0);
+    decor.add(deck);
+    const goldMat = this.matNeon[2];
+    for (const s of [-1, 1]) {
+      const e = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, CHUNK_LEN), s < 0 ? goldMat : this.matNeon[1]);
+      e.position.set(s * 4.12, 0.04, 0);
+      decor.add(e);
+    }
+    const floor = this.plane(decor, this.matStarVoid, 280, 0, -38, 0);
+    floor.geometry = new THREE.PlaneGeometry(280, CHUNK_LEN).rotateX(-Math.PI / 2);
+    floor.geometry.userData.own = true;
+    // celestial gold arches & star beacons
+    for (let i = 0; i < 2; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(8.2, 0.18, 8, 48), i % 2 ? goldMat : this.matNeon[3]);
+      ring.position.set(0, 3.5, -10 + i * 20);
+      decor.add(ring);
+    }
+    // giant ringed planet in distant sky
+    if (r() < 0.35) {
+      const side = r() < 0.5 ? -1 : 1;
+      const planet = new THREE.Mesh(new THREE.SphereGeometry(12, 20, 14), new THREE.MeshStandardMaterial({ color: 0x6b48b8, roughness: 0.7, emissive: 0x281458, emissiveIntensity: 0.45 }));
+      planet.position.set(side * 58, 34, -10);
+      decor.add(planet);
+      const pring = new THREE.Mesh(new THREE.RingGeometry(15, 22, 36), new THREE.MeshBasicMaterial({ color: 0xffd27a, side: THREE.DoubleSide, transparent: true, opacity: 0.55 }));
+      pring.rotation.set(1.25, 0.3, 0);
+      pring.position.copy(planet.position);
+      decor.add(pring);
+    }
+    for (let i = 0; i < n(5); i++) {
+      const s = 1.6 + r() * 4.2;
+      const x = (r() < 0.5 ? -1 : 1) * (10 + r() * 38);
+      const y = -8 + r() * 30;
+      const z = (r() - 0.5) * CHUNK_LEN;
+      const ast = new THREE.Mesh(this.memo("ast", () => new THREE.DodecahedronGeometry(1, 1)), this.p.matRock);
+      ast.scale.set(s * 1.2, s * 0.9, s);
+      ast.position.set(x, y, z);
+      ast.rotation.set(r() * 4, r() * 4, r() * 4);
+      decor.add(ast);
+      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(s * 0.45, 0), this.matCrystalCols[3]);
+      gem.position.set(x, y + s * 0.7, z);
+      decor.add(gem);
+      this.sprite(decor, 0xffd27a, s * 3.5, x, y, z, 0.32);
+    }
+  }
+
+  private volcano(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // flanking basalt embankments + glowing molten lava rivers
+    for (const side of [-1, 1]) {
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.4, CHUNK_LEN), this.matBasalt);
+      ledge.position.set(side * 6.9, 0.3, 0);
+      ledge.receiveShadow = true;
+      decor.add(ledge);
+      this.plane(decor, this.matLava, 46, side * 32, -0.75, 0);
+      // jagged basalt cliff walls beyond lava
+      const ch = 12 + r() * 14;
+      const cliff = new THREE.Mesh(new THREE.BoxGeometry(10, ch, CHUNK_LEN + 0.2), this.matBasalt);
+      cliff.position.set(side * 58, ch / 2 - 2, 0);
+      decor.add(cliff);
+      // volcanic spires & lava vents
+      for (let i = 0; i < n(3); i++) {
+        const h = 4 + r() * 10;
+        const rad = 1.4 + r() * 2.4;
+        const spire = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 7), this.matBasalt);
+        const x = side * (12 + r() * 22);
+        const z = (r() - 0.5) * CHUNK_LEN;
+        spire.position.set(x, h / 2 - 0.8, z);
+        spire.castShadow = true;
+        decor.add(spire);
+        this.sprite(decor, 0xff6a1a, 7 + r() * 5, x, 0.8, z, 0.45);
+      }
+      // glowing lava fall pillar occasionally
+      if (r() < 0.45) {
+        const z = (r() - 0.5) * 24;
+        const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.1, 16, 8), this.matLava);
+        vent.position.set(side * 52, 7, z);
+        decor.add(vent);
+        this.sprite(decor, 0xff8020, 14, side * 48, 3, z, 0.5);
+      }
+    }
+  }
+
+  private sakura(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    // stone embankment borders
+    for (const side of [-1, 1]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, CHUNK_LEN), this.a.matConcrete);
+      curb.position.set(side * 5.8, 0.32, 0);
+      curb.receiveShadow = true;
+      decor.add(curb);
+      // traditional stone lanterns
+      for (let z = -12; z <= 12; z += 24) {
+        const lx = side * 6.5;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.6, 6), this.a.matConcrete);
+        post.position.set(lx, 1.1, z);
+        decor.add(post);
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), this.a.lampMat);
+        box.position.set(lx, 2.05, z);
+        decor.add(box);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.48, 0.35, 4), this.a.matConcreteDark);
+        cap.rotation.y = Math.PI / 4;
+        cap.position.set(lx, 2.4, z);
+        decor.add(cap);
+        this.sprite(decor, 0xffd28a, 3.2, lx, 2.05, z, 0.45);
+      }
+      if (r() < 0.45) {
+        decor.add(this.vc(this.toriiGeo(), side * 9.5, 0, (r() - 0.5) * 16, 1.0, side * Math.PI * 0.5));
+      }
+      // distant misty hills
+      const rad = 24 + r() * 18;
+      const hill = new THREE.Mesh(new THREE.ConeGeometry(rad, 28 + r() * 20, 8), new THREE.MeshStandardMaterial({ color: 0x3b584b, roughness: 0.95 }));
+      hill.position.set(side * (66 + r() * 40), 12, (r() - 0.5) * CHUNK_LEN);
+      decor.add(hill);
+    }
+    this.scatter(r, n(6), 7.5, 34, (x, z) => {
+      decor.add(this.vc(this.sakuraTree(r() < 0.5 ? 0 : 1), x, 0, z, 0.78 + r() * 0.55, r() * 6));
+    });
+  }
+
+  private foundry(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    for (const side of [-1, 1]) {
+      // steel catwalk & blast shield wall
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.6, CHUNK_LEN), this.matFoundryWall);
+      wall.position.set(side * 6.2, 1.3, 0);
+      wall.castShadow = true;
+      decor.add(wall);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, CHUNK_LEN), this.a.matHazard);
+      rail.position.set(side * 5.65, 2.55, 0);
+      decor.add(rail);
+      // blast furnaces & tanks
+      for (let i = 0; i < n(2); i++) {
+        const z = -10 + i * 20 + (r() - 0.5) * 6;
+        const rad = 3.2 + r() * 1.8;
+        const h = 14 + r() * 16;
+        const silo = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad * 1.08, h, 14), this.matFoundryWall);
+        silo.position.set(side * (12 + r() * 8), h / 2, z);
+        silo.castShadow = true;
+        decor.add(silo);
+        const vent = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.9, rad * 0.9, 1.1, 14), this.matLava);
+        vent.position.set(silo.position.x, 4 + r() * 4, z);
+        decor.add(vent);
+        this.sprite(decor, 0xff9a3c, 10, silo.position.x - side * rad, vent.position.y, z, 0.45);
+      }
+      // far smokestacks
+      const stack = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 2.1, 36, 12), this.a.matDarkMetal);
+      stack.position.set(side * (28 + r() * 14), 18, (r() - 0.5) * CHUNK_LEN);
+      decor.add(stack);
+      this.sprite(decor, 0xff4520, 4, stack.position.x, 36.2, stack.position.z, 0.7);
+    }
+    // overhead industrial pipe bridge
+    if (r() < 0.65) {
+      const pz = (r() - 0.5) * 22;
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 22, 12).rotateZ(Math.PI / 2), this.p.matRust);
+      pipe.position.set(0, 10.6, pz);
+      decor.add(pipe);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(22, 0.45, 0.9), this.a.matSteel);
+      beam.position.set(0, 9.6, pz);
+      decor.add(beam);
+    }
+  }
+
+  private ruins(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    for (const side of [-1, 1]) {
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.1, CHUNK_LEN), this.matAncient);
+      parapet.position.set(side * 5.9, 0.55, 0);
+      parapet.receiveShadow = true;
+      decor.add(parapet);
+      // oasis pool occasionally
+      if (r() < 0.45) {
+        this.plane(decor, this.matWater, 16, side * 16, 0.04, 0);
+      }
+      // monumental carved columns + obelisks
+      for (let i = 0; i < n(3); i++) {
+        const z = -14 + i * 14 + (r() - 0.5) * 4;
+        const x = side * (8.5 + r() * 10);
+        decor.add(this.vc(this.ruinedPillar(), x, 0, z, 0.9 + r() * 0.4, r() * 6));
+        if (i === 1) {
+          // glowing fire brazier
+          const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.35, 0.6, 8), this.a.matDarkMetal);
+          bowl.position.set(side * 6.0, 1.4, z);
+          decor.add(bowl);
+          this.sprite(decor, 0xffaa38, 3.8, side * 6.0, 2.0, z, 0.65);
+        }
+      }
+      // distant stepped temple pyramid
+      if (r() < 0.4) {
+        const px = side * (42 + r() * 24);
+        const pz = (r() - 0.5) * CHUNK_LEN;
+        for (let t = 0; t < 4; t++) {
+          const w = 24 - t * 5;
+          const step = new THREE.Mesh(new THREE.BoxGeometry(w, 4.5, w), this.matAncient);
+          step.position.set(px, 2.25 + t * 4.5, pz);
+          decor.add(step);
+        }
+      }
+    }
+  }
+
+  private icecave(decor: THREE.Group, r: Rand, n: (v: number) => number) {
+    const shell = new THREE.Mesh(this.caveGeo(CHUNK_LEN), this.matIceCavern);
+    decor.add(shell);
+    for (let z = -CHUNK_LEN / 2 + 5; z < CHUNK_LEN / 2; z += 10) {
+      for (const s of [-1, 1]) {
+        const col = new THREE.Mesh(new THREE.ConeGeometry(0.5, 6.2, 6), this.p.matIce);
+        col.position.set(s * 5.4, 3.1, z);
+        decor.add(col);
+      }
+      this.sprite(decor, 0x35e0ff, 5.2, 0, 5.9, z, 0.55);
+    }
+    this.scatter(r, n(6), 5.6, 8, (x, z, side) => {
+      const m = this.matCrystalCols[r() < 0.7 ? 0 : 1];
+      const c = new THREE.Mesh(this.crystalGeo(), m);
+      const s = 0.8 + r() * 1.4;
+      c.scale.setScalar(s);
+      c.position.set(x, 0, z);
+      c.rotation.set(0, r() * 6, -side * 0.3);
+      decor.add(c);
+      this.sprite(decor, (m.emissive as THREE.Color).getHex(), 3.6 * s, x, 0.9 * s, z, 0.5);
+    });
+    for (let i = 0; i < n(12); i++) {
+      const h = 0.9 + r() * 2.4;
+      const st = new THREE.Mesh(this.memo("stalIce", () => new THREE.ConeGeometry(0.36, 1, 5).rotateX(Math.PI)), this.p.matIce);
+      st.scale.set(1, h, 1);
+      st.position.set((r() - 0.5) * 12, 6.5 - h / 2 + (r() - 0.5) * 0.5, (r() - 0.5) * CHUNK_LEN);
+      decor.add(st);
+    }
   }
 
   private autumn(decor: THREE.Group, r: Rand, n: (v: number) => number) {

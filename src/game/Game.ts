@@ -15,6 +15,7 @@ import {
   RAMP_LEN,
   SKINS,
   TRAIN_TOP,
+  buildChaser,
   buildRunner,
   poseRunner,
   type Pose,
@@ -24,9 +25,38 @@ import {
 import { Particles, Sky, makeTOD, sampleTOD, type TOD } from "./environment";
 import { makeGlow, rng, setMaxAniso } from "./textures";
 import { BOX_H, BOX_LEN, BUS_H, BUS_LEN, makeBeam, makeBus, makeContainer, makeCrates, makeHandcar, makeJersey } from "./obstacles2";
+import {
+  DOZER_H,
+  DOZER_LEN,
+  GIRDER_H,
+  GIRDER_LEN,
+  METEOR_H,
+  METEOR_LEN,
+  OBELISK_H,
+  OBELISK_LEN,
+  PIPES_H,
+  PIPES_LEN,
+  POD_H,
+  POD_LEN,
+  ensureDropMark,
+  makeBulletTrain,
+  makeDozer,
+  makeHydraulicPress,
+  makeMaglevTrain,
+  makeMeteor,
+  makeMineBomb,
+  makeNeonArch,
+  makePatrolDrone,
+  makePipeStack,
+  makeRiftObelisk,
+  makeSteelGirder,
+  makeSupplyPod,
+  makeTeslaArc,
+  makeTrackSaw,
+} from "./obstacles4";
 import type { PickupKind } from "./textures2";
 import { BLOCK_DEFS, Props, tintBoard } from "./props";
-import { BIOMES, World, ZONES, type BiomeInfo } from "./biomes";
+import { BIOMES, RIFT_DIMS, UNDER_DIMS, World, ZONES, type BiomeInfo } from "./biomes";
 import { baseMods, type Mods } from "./mods";
 import { BOARDS, BOARD_TIME, rollBox, type Reward } from "./meta";
 
@@ -54,6 +84,7 @@ export interface HudData {
   flow: number;
   flowFill: number;
   shield: number;
+  hoverHits: number;
   zone: string;
   zoneId: string;
   todLabel: string;
@@ -61,6 +92,7 @@ export interface HudData {
   alt: number;
   inTunnel: boolean;
   sky: number;
+  edgeFall?: boolean;
 }
 
 export interface RunResult {
@@ -72,6 +104,7 @@ export interface RunResult {
   stats: Record<string, number>;
   rewards: Reward[];
   zone: string;
+  reason?: "caught" | "fall" | "crash";
 }
 
 export interface Toast {
@@ -114,6 +147,7 @@ export interface GameEvents {
   onQuit: (r: RunResult) => void;
   onTutorial: (t: TutorialInfo | null) => void;
   onTutorialDone: () => void;
+  onContextLost?: (lost: boolean) => void;
 }
 
 const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; decor: number }> = {
@@ -132,7 +166,7 @@ const CULL_MOVER = SPAWN_Z - 1100;
 /** a moving train is not drawn until it is inside this range - it emerges from the fog instead of popping in */
 const DRAW_Z = SPAWN_Z - 200;
 /** a moving train visibly sweeps its lane up to this far ahead, so nothing may stand in that corridor */
-const CORRIDOR = 150;
+const CORRIDOR = 260;
 const BASE_SPEED = 11;
 const MAX_SPEED = 38;
 const REWIND_T = 1.5;
@@ -140,7 +174,7 @@ const REWIND_V = 100;
 const POOL_MIN = 4;
 const POOL_MAX = 9;
 const TAU = Math.PI * 2;
-const MAX_COINS = 600;
+const MAX_COINS = 900;
 const DIVE_SPEED = 30;
 const T_UP = 0.8;
 /** soaring phase of the sky flight. Rebalanced from 27.2 s (a 45.6 s fully invulnerable
@@ -152,7 +186,7 @@ const CHUTE_FALL = 5;
 const DIVE_ALT = 62;
 /** seconds of flight path kept stocked ahead of the flyer */
 const DIVE_AHEAD = 6;
-const PORTAL_EVERY = 420;
+const PORTAL_EVERY = 340;
 /** guaranteed power-up cadence (metres, shortened by luck) */
 const PICKUP_EVERY = 230;
 
@@ -166,8 +200,15 @@ const laneX = (l: number) => (l - 1) * LANE_W;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const pick = <T,>(a: T[]): T => a[rnd(a.length)];
+const shuffle = <T,>(a: T[]): T[] => {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
 
-type ObKind = "train" | "ramp" | "low" | "over" | "block" | "pit" | "laser" | "swing" | "vent" | "portal" | "tunnel" | "gate";
+type ObKind = "train" | "ramp" | "low" | "over" | "block" | "pit" | "laser" | "swing" | "vent" | "portal" | "tunnel" | "gate" | "saw" | "bomb" | "drone" | "press" | "arc";
 
 interface Obstacle {
   kind: ObKind;
@@ -204,6 +245,7 @@ interface Coin {
   alive: boolean;
   phase: number;
   sky: boolean;
+  ringId: number;
 }
 
 interface Pickup {
@@ -219,6 +261,7 @@ interface Chunk {
   group: THREE.Group;
   decor: THREE.Group;
   ground: THREE.Mesh;
+  bed: THREE.Mesh;
   biome: string;
   variant: THREE.Group | null;
   vkey: string;
@@ -295,6 +338,14 @@ export class Game {
   private inv = 0;
   private dyingT = 0;
   private fallDeath = false;
+  private caughtDeath = false;
+  private edgeFallDir = 0;
+  private edgeFallVx = 0;
+  private edgeBump = 0;
+  private edgeBumpV = 0;
+  private edgeCooldown = 0;
+  private chaserIntroT = 0;
+  private deathReason: "caught" | "fall" | "crash" = "crash";
   private shake = 0;
   private hudT = 0;
   private dustT = 0;
@@ -324,6 +375,15 @@ export class Game {
   private riftCoins = 0;
   private diveLaid = 0;
   private diveIdx = 0;
+  private nextRingId = 1;
+  private ringCounts = new Map<number, number>();
+  private ringScored = new Set<number>();
+  private coinCursor = 0;
+  private coinsDirty = false;
+  private runStartBest = 0;
+  private reducedMotion = false;
+  private pickupPool = new Map<PickupKind, THREE.Group[]>();
+  private trainAudioList: Array<{ x: number; z: number; v: number; len: number }> = [];
   private tunnelEnd = 0;
   private tunnelK = 0;
   private inTunnel = false;
@@ -364,6 +424,9 @@ export class Game {
   private _tc = new THREE.Color();
   private _tp = new THREE.Vector3();
   private _tl = new THREE.Vector3();
+  private _fpsPos = new THREE.Vector3();
+  private _fpsLook = new THREE.Vector3();
+  private _sunOff = new THREE.Vector3(0, 0, -20);
   private player = {
     x: 0,
     y: 0,
@@ -387,7 +450,7 @@ export class Game {
   private camFov = 58;
 
   // input
-  private touch: { id: number; x: number; y: number; t: number; moved: boolean } | null = null;
+  private touches = new Map<number, { x: number; y: number; t: number; moved: boolean }>();
   private lastTap = 0;
   private cleanup: Array<() => void> = [];
 
@@ -419,15 +482,24 @@ export class Game {
       const lost = (e: Event) => {
         e.preventDefault();
         this.ctxLost = true;
+        this.events.onContextLost?.(true);
       };
       const back = () => {
         this.ctxLost = false;
         this.lastT = performance.now();
         this.applyPixelRatio();
+        this.events.onContextLost?.(false);
       };
+      const rmMq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      this.reducedMotion = rmMq?.matches === true;
+      const onRm = () => {
+        this.reducedMotion = rmMq?.matches === true;
+      };
+      rmMq?.addEventListener?.("change", onRm);
       cv.addEventListener("webglcontextlost", lost);
       cv.addEventListener("webglcontextrestored", back);
       this.cleanup.push(
+        () => rmMq?.removeEventListener?.("change", onRm),
         () => cv.removeEventListener("webglcontextlost", lost),
         () => cv.removeEventListener("webglcontextrestored", back)
       );
@@ -474,7 +546,7 @@ export class Game {
       group.add(decor);
       group.position.z = CHUNK_LEN / 2 - i * CHUNK_LEN;
       this.scene.add(group);
-      this.chunks.push({ group, decor, ground: track.children[0] as THREE.Mesh, biome: "city", variant: null, vkey: "" });
+      this.chunks.push({ group, decor, ground: track.children[0] as THREE.Mesh, bed: track.children[1] as THREE.Mesh, biome: "city", variant: null, vkey: "" });
     }
 
     // coins
@@ -482,7 +554,7 @@ export class Game {
     this.coinMesh.frustumCulled = false;
     this.coinMesh.castShadow = false;
     for (let i = 0; i < MAX_COINS; i++) {
-      this.coins.push({ x: 0, y: 0, z: 0, alive: false, phase: Math.random() * 6, sky: false });
+      this.coins.push({ x: 0, y: 0, z: 0, alive: false, phase: Math.random() * 6, sky: false, ringId: 0 });
       this.coinMesh.setMatrixAt(i, this.zeroMatrix);
     }
     this.scene.add(this.coinMesh);
@@ -533,7 +605,7 @@ export class Game {
 
     // characters
     this.setSkin(this.skinIndex);
-    this.guard = buildRunner(GUARD_SKIN);
+    this.guard = buildChaser(GUARD_SKIN);
     this.guard.root.visible = false;
     this.scene.add(this.guard.root);
 
@@ -546,26 +618,29 @@ export class Game {
   }
 
   // ===================================================================== setup
-  private envRT: THREE.WebGLRenderTarget | null = null;
-  private envPhase = 0;
+  private pmremGen: THREE.PMREMGenerator | null = null;
+  private envCache = new Map<number, THREE.WebGLRenderTarget>();
+  private envPhase = -1;
 
-  /** reflections follow the time of day: rebuilt once per sunset / night / day phase */
+  /** reflections follow the time of day: cached once per sunset / night / day phase */
   private buildEnvironmentMap(phase = 0) {
-    const pm = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const s = new Sky();
-    const tod = makeTOD();
-    sampleTOD(((phase % 3) + 3) % 3, tod);
-    this.applySkyUniforms(s, tod);
-    envScene.add(s.mesh);
-    const rt = pm.fromScene(envScene, 0.02, 0.1, 1000);
-    this.envRT?.dispose();
-    this.envRT = rt;
+    const key = ((phase % 3) + 3) % 3;
+    let rt = this.envCache.get(key);
+    if (!rt) {
+      if (!this.pmremGen) this.pmremGen = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      const s = new Sky();
+      const tod = makeTOD();
+      sampleTOD(key, tod);
+      this.applySkyUniforms(s, tod);
+      envScene.add(s.mesh);
+      rt = this.pmremGen.fromScene(envScene, 0.02, 0.1, 1000);
+      this.envCache.set(key, rt);
+      s.mesh.geometry.dispose();
+      s.mat.dispose();
+    }
     this.scene.environment = rt.texture;
     this.scene.environmentIntensity = 0.9;
-    pm.dispose();
-    s.mesh.geometry.dispose();
-    s.mat.dispose();
   }
 
   private applySkyUniforms(s: Sky, t: TOD) {
@@ -608,7 +683,7 @@ export class Game {
 
   private ensureComposer() {
     if (this.composer) return;
-    const rt = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, samples: 4 });
+    const rt = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType });
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new THREE.Vector2(this.w, this.h), 0.16, 0.4, 1.4);
@@ -620,9 +695,9 @@ export class Game {
 
   private applyPixelRatio() {
     const cfg = QUALITY[this.quality];
-    // never drop below native 1:1 pixels (fractional ratios are what makes a canvas look soft)
     const full = Math.max(1, Math.min(window.devicePixelRatio || 1, cfg.dpr));
-    const pr = Math.round(Math.max(1, full * this.dprScale) * 4) / 4;
+    // allow scaling down to 0.75 even on 1x DPR displays when FPS drops
+    const pr = Math.round(Math.max(0.75, full * this.dprScale) * 4) / 4;
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(this.w, this.h, false);
     if (this.composer) {
@@ -633,8 +708,8 @@ export class Game {
 
   // ---------------------------------------------------------------- zones
   private zoneAt(distAhead: number): string {
-    if (distAhead < 700) return "city";
-    return ZONES[(1 + Math.floor((distAhead - 700) / 900)) % ZONES.length];
+    if (distAhead < 500) return "city";
+    return ZONES[(1 + Math.floor((distAhead - 500) / 550)) % ZONES.length];
   }
 
   private biomeFor(c: Chunk): string {
@@ -668,11 +743,13 @@ export class Game {
     c.variant = v;
     c.vkey = key;
     c.biome = id;
+    const bInfo = BIOMES[id];
+    c.bed.visible = !bInfo?.edgeFall;
     if (id === "city") {
       c.ground.visible = true;
       c.ground.material = this.assets.matGround;
     } else {
-      c.ground.visible = !(id === "harbor" || id === "bridge" || id === "sky" || id === "rift");
+      c.ground.visible = !bInfo?.hideGround;
       c.ground.material = this.world.groundFor(id) ?? this.assets.matGround;
     }
   }
@@ -758,6 +835,7 @@ export class Game {
     const el = this.renderer.domElement;
     const onKey = (e: KeyboardEvent) => {
       if (this.state !== "playing") return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       switch (e.code) {
         case "ArrowLeft":
         case "KeyA":
@@ -808,7 +886,7 @@ export class Game {
         return;
       }
       if (this.state !== "playing") return;
-      this.touch = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: false });
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
@@ -821,8 +899,8 @@ export class Game {
         menuDown.x = e.clientX;
         return;
       }
-      const t = this.touch;
-      if (!t || t.id !== e.pointerId || this.state !== "playing") return;
+      const t = this.touches.get(e.pointerId);
+      if (!t || this.state !== "playing") return;
       const dx = e.clientX - t.x;
       const dy = e.clientY - t.y;
       const th = Math.max(22, Math.min(this.w, this.h) * 0.045);
@@ -836,8 +914,8 @@ export class Game {
     };
     const onUp = (e: PointerEvent) => {
       if (menuDown && menuDown.id === e.pointerId) menuDown = null;
-      if (this.touch && this.touch.id === e.pointerId) {
-        const t = this.touch;
+      const t = this.touches.get(e.pointerId);
+      if (t) {
         const now = performance.now();
         if (!t.moved && now - t.t < 220) {
           if (now - this.lastTap < 320) {
@@ -845,7 +923,7 @@ export class Game {
             this.lastTap = 0;
           } else this.lastTap = now;
         }
-        this.touch = null;
+        this.touches.delete(e.pointerId);
       }
     };
     const onCtx = (e: Event) => e.preventDefault();
@@ -875,13 +953,162 @@ export class Game {
     const p = this.player;
     const nl = clamp(p.lane + d, 0, 2);
     if (nl === p.lane) {
-      this.shake = Math.max(this.shake, 0.15);
+      this.handleEdgeAttempt(d);
       return;
     }
     p.prevLane = p.lane;
     p.lane = nl;
     audio.swipe();
     this.tutAct("lane");
+  }
+
+  private handleEdgeAttempt(d: number) {
+    if (this.state !== "playing" || this.tut || this.skyMode > 0 || this.power.jet > 0) return;
+    const p = this.player;
+    const b = BIOMES[this.forced ?? this.zoneId];
+
+    // Rift dimensions have exposed void edges: swiping past lane 0 or lane 2 drops you into the abyss!
+    if (b?.edgeFall) {
+      if (this.god || this.reviveRamp < 0.75 || this.edgeCooldown > 0) {
+        this.addShake(0.2);
+        return;
+      }
+      if (this.hoverHits > 0 || this.shield > 0) {
+        this.absorb();
+        this.edgeBump = d * 1.1;
+        this.edgeBumpV = -d * 5.2;
+        this.edgeCooldown = 0.3;
+        p.vy = Math.max(p.vy, 11.5);
+        p.grounded = false;
+        this.toast({ text: "VOID EDGE RESCUE!", sub: "Board / shield saved your fall!", color: "#35e0ff" });
+        return;
+      }
+      this.triggerEdgeFall(d);
+      return;
+    }
+
+    // Grounded / walled places: NO fall option — Subway Surfers style edge bump + 2nd-hit chaser catch!
+    if (this.edgeCooldown > 0) return;
+    this.edgeCooldown = 0.18;
+    if (this.god) {
+      this.edgeBump = d * 0.7;
+      this.edgeBumpV = -d * 5;
+      this.addShake(0.25);
+      return;
+    }
+    this.edgeBump = d * 0.85;
+    this.edgeBumpV = -d * 6.5;
+    const wx = laneX(p.lane) + d * 1.1;
+    for (let i = 0; i < 14; i++) {
+      this.sparks.spawn(wx, p.y + 0.5 + Math.random() * 0.9, (Math.random() - 0.5) * 0.6, -d * (1.5 + Math.random() * 3), 1 + Math.random() * 3, (Math.random() - 0.5) * 2, 0.45, 2.2, 1.4, 0.4, 8);
+    }
+    if (this.stumbleT > 0) {
+      if (this.hoverHits > 0 || this.shield > 0) {
+        this.absorb();
+        this.stumbleT = 0;
+        this.edgeCooldown = 0.25;
+        this.toast({ text: "WARDEN REPELLED!", sub: "Safe for now", color: "#35e0ff" });
+        return;
+      }
+      this.catchRunner();
+      return;
+    }
+    this.flowBreak();
+    this.stumbleT = 4.6;
+    this.stumbleAnim = 0.58;
+    this.slowT = 0.45;
+    this.chaserIntroT = 0;
+    this.addShake(0.95);
+    audio.stumble();
+    this.guardZ = Math.min(this.guardZ, 9.5);
+    this.guard.root.visible = true;
+    this.vibrate(65);
+    this.toast({ text: "WATCH THE EDGE!", sub: "The Warden is right behind you — hit again & you're caught!", color: "#ff7a7a" });
+  }
+
+  private vibrate(ms: number) {
+    const nav = navigator as Navigator & { userActivation?: { hasBeenActive: boolean } };
+    if (nav.userActivation && !nav.userActivation.hasBeenActive) return;
+    navigator.vibrate?.(ms);
+  }
+
+  private triggerEdgeFall(d: number) {
+    if (this.reviveLeft > 0) {
+      this.reviveLeft--;
+      this.doRevive(2.6);
+      this.flowBreak();
+      this.toast({ text: "SECOND WIND!", sub: this.reviveLeft > 0 ? `${this.reviveLeft} more` : "Revive used", color: "#b06aff", big: true });
+      this.flashScreen("#b06aff");
+      audio.powerup();
+      return;
+    }
+    this.setState("dying");
+    this.dyingT = 0;
+    this.fallDeath = true;
+    this.caughtDeath = false;
+    this.deathReason = "fall";
+    this.edgeFallDir = d;
+    this.edgeFallVx = d * 5.8;
+    const p = this.player;
+    p.vy = Math.max(p.vy, 3.8);
+    p.grounded = false;
+    this.addShake(1.2);
+    this.power.jet = 0;
+    this.power.hover = 0;
+    this.power.chute = 0;
+    this.skyMode = 0;
+    this.runner.jet.visible = false;
+    this.runner.board.visible = false;
+    this.runner.chute.visible = false;
+    audio.edgeFall();
+    audio.stopMusic();
+    audio.muffle(true);
+    audio.setWind(0, false);
+    this.vibrate(200);
+    this.toast({ text: "LOST IN THE VOID!", color: "#b06aff", big: true });
+    for (let i = 0; i < 36; i++) {
+      this.sparks.spawn(p.x + d * 1.1, p.y + 0.5 + Math.random(), (Math.random() - 0.5) * 1.2, d * (1 + Math.random() * 4), 1 + Math.random() * 5, (Math.random() - 0.5) * 3, 0.85, 1.4, 0.5, 2.5, 6);
+    }
+  }
+
+  private catchRunner() {
+    if (this.reviveLeft > 0) {
+      this.reviveLeft--;
+      this.doRevive(2.6);
+      this.flowBreak();
+      this.toast({ text: "SECOND WIND!", sub: this.reviveLeft > 0 ? `${this.reviveLeft} more` : "Revive used", color: "#b06aff", big: true });
+      this.flashScreen("#b06aff");
+      audio.powerup();
+      return;
+    }
+    this.setState("dying");
+    this.dyingT = 0;
+    this.fallDeath = false;
+    this.caughtDeath = true;
+    this.deathReason = "caught";
+    this.edgeFallDir = 0;
+    this.edgeFallVx = 0;
+    this.guard.root.visible = true;
+    this.guardZ = Math.min(this.guardZ, 3.3);
+    this.addShake(1.3);
+    this.power.jet = 0;
+    this.power.hover = 0;
+    this.power.chute = 0;
+    this.skyMode = 0;
+    this.runner.jet.visible = false;
+    this.runner.board.visible = false;
+    this.runner.chute.visible = false;
+    audio.caught();
+    audio.stopMusic();
+    audio.muffle(true);
+    audio.setWind(0, false);
+    this.vibrate(220);
+    this.toast({ text: "CAUGHT BY THE WARDEN!", color: "#ff3b7a", big: true });
+    const p = this.player;
+    for (let i = 0; i < 38; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.sparks.spawn(p.x, p.y + 1.0, 0.3, Math.cos(a) * (2 + Math.random() * 4), 1 + Math.random() * 4, Math.sin(a) * 3, 0.7, 2.5, 0.4, 1.4, 8);
+    }
   }
 
   private jump() {
@@ -930,26 +1157,38 @@ export class Game {
     this.startHover();
   }
 
-  private startHover() {
+  private flashScreen(color: string) {
+    if (!this.reducedMotion) this.events.onFlash(color);
+  }
+
+  private addShake(v: number) {
+    if (!this.reducedMotion) this.shake = Math.max(this.shake, v);
+  }
+
+  private startHover(recharge = false) {
     const b = BOARDS[this.boardSkin] ?? BOARDS[0];
     this.hoverDef = b;
     const t = BOARD_TIME * this.mods.hover * b.dur;
     this.power.hover = t;
     this.powerMax.hover = t;
     this.hoverHits = b.hits;
-    this.stats.hover++;
+    if (!recharge) this.stats.hover++;
     {
       const gc = new THREE.Color(b.glow);
       this.trail = [gc.r * 2.4, gc.g * 2.4, gc.b * 2.4];
     }
     this.tutAct("hover");
     audio.hover();
-    this.shake = Math.max(this.shake, 0.3);
+    this.addShake(0.3);
     for (let i = 0; i < 20; i++) {
       const a = Math.random() * Math.PI * 2;
       this.sparks.spawn(this.player.x + Math.cos(a) * 0.6, this.player.y + 0.2, Math.sin(a) * 0.6, Math.cos(a) * 2, 1 + Math.random() * 2, Math.sin(a) * 2, 0.6, 0.5, 2.0, 2.6, 0);
     }
-    this.toast({ text: "RIFTBOARD!", sub: `${b.name} · absorbs ${b.hits} crash${b.hits > 1 ? "es" : ""}`, color: "#35e0ff" });
+    this.toast({
+      text: recharge ? "RIFTBOARD RECHARGED!" : "RIFTBOARD!",
+      sub: `${b.name} · absorbs ${b.hits} crash${b.hits > 1 ? "es" : ""}`,
+      color: "#35e0ff",
+    });
   }
 
   private toast(t: Toast) {
@@ -974,8 +1213,14 @@ export class Game {
     if (!keepWorld) this.clearWorld();
     else {
       for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
-      for (const c of this.coins) c.alive = false;
-      for (const pk of this.pickups) this.disposePickup(pk.mesh);
+      for (let i = 0; i < MAX_COINS; i++) {
+        if (this.coins[i].alive) {
+          this.coins[i].alive = false;
+          this.coinMesh.setMatrixAt(i, this.zeroMatrix);
+          this.coinsDirty = true;
+        }
+      }
+      for (const pk of this.pickups) this.releasePickup(pk);
       this.pickups.length = 0;
     }
     this.speed = 0;
@@ -991,8 +1236,18 @@ export class Game {
     this.player.grounded = true;
     this.guard.root.visible = false;
     this.stumbleT = 0;
+    this.caughtDeath = false;
+    this.fallDeath = false;
+    this.edgeFallDir = 0;
+    this.edgeFallVx = 0;
+    this.edgeBump = 0;
+    this.edgeBumpV = 0;
+    this.edgeCooldown = 0;
+    this.chaserIntroT = 0;
     this.skyMode = 0;
     this.forced = null;
+    this.errored = false;
+    this.touches.clear();
     this.runner.jet.visible = false;
     this.runner.board.visible = false;
     this.runner.chute.visible = false;
@@ -1029,6 +1284,12 @@ export class Game {
     audio.resume();
     this.clearWorld();
     this.runTime = 0;
+    this.errored = false;
+    this.touches.clear();
+    this.runStartBest = this.best;
+    this.nextRingId = 1;
+    this.ringCounts.clear();
+    this.ringScored.clear();
     this.distance = 0;
     this.scoreF = 0;
     this.coinsF = 0;
@@ -1048,6 +1309,14 @@ export class Game {
     this.inv = 0;
     this.dyingT = 0;
     this.fallDeath = false;
+    this.caughtDeath = false;
+    this.edgeFallDir = 0;
+    this.edgeFallVx = 0;
+    this.edgeBump = 0;
+    this.edgeBumpV = 0;
+    this.edgeCooldown = 0;
+    this.deathReason = "crash";
+    this.chaserIntroT = opts.tutorial ? 0 : 2.8;
     this.reviveRamp = 1;
     this.resetPowers();
     this.skyMode = 0;
@@ -1085,7 +1354,8 @@ export class Game {
     this.runner.jet.visible = false;
     this.runner.board.visible = false;
     this.runner.chute.visible = false;
-    this.guard.root.visible = false;
+    this.guard.root.visible = this.chaserIntroT > 0;
+    this.guardZ = this.chaserIntroT > 0 ? 4.4 : 14;
     this.speed = 0;
     this.menuZone = "city";
     if (this.chunks.some((c) => c.biome !== "city" || !c.variant)) this.populateAllChunks();
@@ -1122,11 +1392,15 @@ export class Game {
 
   private buildResult(): RunResult {
     const score = Math.floor(this.scoreF);
-    const newBest = score > this.best;
+    const newBest = score > 0 && score > this.runStartBest;
     this.stats.distance = Math.floor(this.distance);
     this.stats.score = score;
     this.stats.coins = Math.floor(this.coinsF);
-    return { score, coins: Math.floor(this.coinsF), distance: Math.floor(this.distance), best: Math.max(this.best, score), newBest, stats: { ...this.stats }, rewards: [...this.rewards], zone: BIOMES[this.zoneId]?.name ?? "" };
+    return { score, coins: Math.floor(this.coinsF), distance: Math.floor(this.distance), best: Math.max(this.best, score), newBest, stats: { ...this.stats }, rewards: [...this.rewards], zone: BIOMES[this.zoneId]?.name ?? "", reason: this.deathReason };
+  }
+
+  snapshot(): RunResult {
+    return this.buildResult();
   }
 
   quit() {
@@ -1158,6 +1432,13 @@ export class Game {
     p.grounded = true;
     p.rolling = 0;
     this.fallDeath = false;
+    this.caughtDeath = false;
+    this.edgeFallDir = 0;
+    this.edgeFallVx = 0;
+    this.edgeBump = 0;
+    this.edgeBumpV = 0;
+    this.edgeCooldown = 0;
+    this.chaserIntroT = 0;
     this.stumbleT = 0;
     this.stumbleAnim = 0;
     this.inv = inv;
@@ -1169,8 +1450,14 @@ export class Game {
 
   private clearWorld() {
     for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
-    for (const c of this.coins) c.alive = false;
-    for (const pk of this.pickups) this.disposePickup(pk.mesh);
+    for (let i = 0; i < MAX_COINS; i++) {
+      if (this.coins[i].alive) {
+        this.coins[i].alive = false;
+        this.coinMesh.setMatrixAt(i, this.zeroMatrix);
+        this.coinsDirty = true;
+      }
+    }
+    for (const pk of this.pickups) this.releasePickup(pk);
     this.pickups.length = 0;
     this.sparks.clear();
     this.dust.clear();
@@ -1190,19 +1477,20 @@ export class Game {
       if (c.alive && c.z < -3) {
         c.alive = false;
         this.coinMesh.setMatrixAt(i, this.zeroMatrix);
+        this.coinsDirty = true;
       }
     }
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       if (this.pickups[i].z < -3) {
-        this.disposePickup(this.pickups[i].mesh);
+        this.releasePickup(this.pickups[i]);
         this.pickups.splice(i, 1);
       }
     }
     this.cursor = -46;
     this.tunnelEnd = 0;
     this.inv = Math.max(this.inv, 1.3);
-    this.shake = Math.max(this.shake, 0.8);
-    this.events.onFlash(flash);
+    this.addShake(0.8);
+    this.flashScreen(flash);
     const b = BIOMES[forced ?? this.zoneAt(this.distance)];
     this.setWeather(b.weather);
   }
@@ -1239,10 +1527,6 @@ export class Game {
     if (blocked) {
       this.toast({ text: "CAN'T FLY HERE", sub: "Not inside tunnels or other dimensions", color: "#ffd23b" });
       return;
-    }
-    if (this.power.hover > 0) {
-      this.power.hover = 0;
-      this.hoverHits = 0;
     }
     if (!this.tut) this.skyCharges--;
     this.startDive();
@@ -1396,6 +1680,14 @@ export class Game {
     this.resetPowers();
     this.skyMode = 0;
     this.stumbleT = 0;
+    this.caughtDeath = false;
+    this.fallDeath = false;
+    this.edgeFallDir = 0;
+    this.edgeFallVx = 0;
+    this.edgeBump = 0;
+    this.edgeBumpV = 0;
+    this.edgeCooldown = 0;
+    this.chaserIntroT = 0;
     this.inTunnel = false;
     this.guard.root.visible = false;
     this.runner.jet.visible = false;
@@ -1448,15 +1740,35 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ living menu backdrop
+  private menuCanSpawnTrain(lane: number, zNear: number, extra: number): boolean {
+    for (const o of this.obstacles) {
+      if (o.kind !== "train" || Math.round(o.lane) !== lane) continue;
+      const tailOld = o.z - o.len * 0.5;
+      if (tailOld - zNear < 14) return false;
+      const spdOld = Math.max(o.extra, 1);
+      const tExit = Math.max(0, (26 - tailOld) / spdOld);
+      const gapAtExit = tailOld + spdOld * tExit - (zNear + extra * tExit);
+      if (gapAtExit < 10) return false;
+    }
+    return true;
+  }
+
   private menuSpawn(dt: number) {
     this.menuT -= dt;
     if (this.menuT > 0) return;
     this.menuT = 2.4 + Math.random() * 3.4;
-    const lane = Math.random() < 0.5 ? 0 : 2;
+    const pref = Math.random() < 0.5 ? 0 : 2;
+    const extra = 22 + rnd(16);
     const r = Math.random();
-    if (r < 0.4) this.addTrain(lane, -215, 2 + rnd(3), rnd(6), Math.random() < 0.5, 22 + rnd(16), Math.random() < 0.35);
-    else if (r < 0.75) this.coinLine(lane, -170, -205, 0.9, 2.2);
-    else this.coinArc(lane, -185, 3.6);
+    if (r < 0.4) {
+      const lane = this.menuCanSpawnTrain(pref, -215, extra) ? pref : this.menuCanSpawnTrain(2 - pref, -215, extra) ? 2 - pref : -1;
+      if (lane >= 0) {
+        this.addTrain(lane, -215, 2 + rnd(3), rnd(6), Math.random() < 0.5, extra, Math.random() < 0.35);
+        return;
+      }
+    }
+    if (r < 0.75) this.coinLine(pref, -170, -205, 0.9, 2.2);
+    else this.coinArc(pref, -185, 3.6);
   }
 
   // ===================================================================== pooling
@@ -1489,12 +1801,12 @@ export class Game {
     if (kind === "train") mesh.rotation.y = 0;
     const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
     if (extra > 0) {
-      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear while the train sweeps it.
+      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear until tail+corridor exit.
       // z is negative (ahead), so the arrival sits |z|·v/(v+extra) metres of player-travel in the future.
       const v = Math.max(this.baseSp, 4);
       const arrive = this.distance - (z * v) / (v + extra);
       o.arrive = arrive;
-      this.holdLane(lane, arrive, 12 + (CORRIDOR * extra) / (v + extra));
+      this.holdLane(lane, arrive, ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra));
     }
     this.obstacles.push(o);
     return o;
@@ -1503,6 +1815,40 @@ export class Game {
   /** reserves a lane for a moving train until `for_` metres after its arrival slot */
   private holdLane(lane: number, arrive: number, for_: number) {
     this.laneHold[lane] = Math.max(this.laneHold[lane], arrive + for_);
+  }
+
+  private pairConflicts(arrA: number, lenA: number, extA: number, arrB: number, lenB: number, extB: number, gap: number): boolean {
+    const vNow = Math.max(this.baseSp, 4);
+    const vMid = (vNow + MAX_SPEED) * 0.5;
+    const hA = lenA * 0.5;
+    const hB = lenB * 0.5;
+    const w = hA + hB + gap;
+    for (const v of [vNow, vMid, MAX_SPEED]) {
+      const rA = 1 + extA / v;
+      const rB = 1 + extB / v;
+      const d0 = Math.max(this.distance, arrA - (CORRIDOR + hA) / rA, arrB - (CORRIDOR + hB) / rB);
+      const d1 = Math.min(arrA + (6 + hA) / rA, arrB + (6 + hB) / rB);
+      if (d0 > d1) continue;
+      const dz0 = (d0 - arrB) * rB - (d0 - arrA) * rA;
+      const dz1 = (d1 - arrB) * rB - (d1 - arrA) * rA;
+      if (Math.max(dz0, dz1) >= -w && Math.min(dz0, dz1) <= w) return true;
+    }
+    return false;
+  }
+
+  private laneConflicts(lane: number, zCenter: number, len: number, extra = 0, gap?: number): boolean {
+    const vNow = Math.max(this.baseSp, 4);
+    const arrB = this.distance - (zCenter * vNow) / (vNow + extra);
+    const lx = laneX(lane);
+    for (const o of this.obstacles) {
+      if (o.kind === "gate" || o.kind === "tunnel") continue;
+      const sameLane = Math.abs(lx - laneX(o.lane)) < o.halfW + 1.2 || (o.sw !== undefined && lane >= Math.min(o.sw.from, o.sw.to) && lane <= Math.max(o.sw.from, o.sw.to));
+      if (!sameLane) continue;
+      const g = gap ?? (extra > 0 || o.extra > 0 ? 7 : 3);
+      const arrA = o.arrive ?? this.distance - o.z;
+      if (this.pairConflicts(arrA, o.len, o.extra, arrB, len, extra, g)) return true;
+    }
+    return false;
   }
 
   /**
@@ -1516,34 +1862,30 @@ export class Game {
   }
 
   /** lanes where a hazard may stand at the row being spawned */
-  private openLanes(): number[] {
-    return [0, 1, 2].filter((l) => !this.heldLane[l]);
+  private openLanes(zCenter = SPAWN_Z - 4, len = 8, extra = 0): number[] {
+    return [0, 1, 2].filter((l) => !this.heldLane[l] && !this.laneConflicts(l, zCenter, len, extra));
   }
 
   /**
-   * Moves parked hazards out of lanes a moving train is still sweeping when this row
-   * arrives (it would drive straight through them): the hazard is relocated to another
-   * open lane. When every lane is busy the original lane is kept (rare, and a visual
-   * overlap is better than a crash or an empty row). The free lane is never filled.
+   * Moves hazards out of lanes occupied or swept by moving trains so no hazard overlaps
+   * or sits inside an incoming train's path. Drops lanes that cannot be relocated cleanly.
    */
-  private unholdHazard(lanes: number[], free: number): number[] {
+  private unholdHazard(lanes: number[], free: number, zCenter = SPAWN_Z - 4, len = 8, extra = 0): number[] {
     const out: number[] = [];
     for (const l of lanes) {
-      if (!this.heldLane[l]) {
+      if (!this.heldLane[l] && !this.laneConflicts(l, zCenter, len, extra)) {
         out.push(l);
         continue;
       }
-      const alt = [0, 1, 2].find((x) => x !== free && !this.heldLane[x] && !out.includes(x) && !lanes.includes(x));
-      out.push(alt !== undefined ? alt : l);
+      const alt = [0, 1, 2].find((x) => x !== free && !this.heldLane[x] && !out.includes(x) && !this.laneConflicts(x, zCenter, len, extra));
+      if (alt !== undefined) out.push(alt);
     }
     return out;
   }
 
   /** `count` random lanes that may take hazards (never a moving-train corridor) */
-  private pickLanes(count: number): number[] {
-    return this.openLanes()
-      .sort(() => Math.random() - 0.5)
-      .slice(0, count);
+  private pickLanes(count: number, zCenter = SPAWN_Z - 4, len = 8, extra = 0): number[] {
+    return shuffle(this.openLanes(zCenter, len, extra)).slice(0, count);
   }
 
   /**
@@ -1552,29 +1894,52 @@ export class Game {
    * still sweeping is clear *right now*, so it may be the free lane, but never a hazard lane.
    * Returns no hazard lanes only when every lane is a corridor (caller falls back to coins).
    */
-  private splitLanes(): { free: number; others: number[] } {
+  private splitLanes(zCenter = SPAWN_Z - 12, len = 24, extra = 0): { free: number; others: number[] } {
     const all = [0, 1, 2];
+    const blocked = (l: number) => this.heldLane[l] || this.laneConflicts(l, zCenter, len, extra);
     let free = clamp(this.safe + rnd(3) - 1, 0, 2);
-    let others = all.filter((l) => l !== free && !this.heldLane[l]);
-    if (!others.length && this.heldLane.some((h) => !h)) {
-      free = all.find((l) => this.heldLane[l])!;
-      others = all.filter((l) => !this.heldLane[l]);
+    let others = all.filter((l) => l !== free && !blocked(l));
+    if (!others.length && all.some((l) => !blocked(l))) {
+      free = all.find((l) => blocked(l)) ?? free;
+      others = all.filter((l) => l !== free && !blocked(l));
     }
     return { free, others };
   }
 
-  private addCoin(x: number, y: number, z: number, sky = false) {
-    for (let i = 0; i < MAX_COINS; i++) {
-      const c = this.coins[i];
+  private addCoin(x: number, y: number, z: number, sky = false, ringId = 0) {
+    for (let step = 0; step < MAX_COINS; step++) {
+      const idx = (this.coinCursor + step) % MAX_COINS;
+      const c = this.coins[idx];
       if (!c.alive) {
         c.alive = true;
         c.x = x;
         c.y = y;
         c.z = z;
         c.sky = sky;
+        c.ringId = ringId;
+        this.coinCursor = (idx + 1) % MAX_COINS;
         return;
       }
     }
+    // Pool saturated: recycle the farthest-behind / farthest-ahead coin so new lines have no holes
+    let bestIdx = 0;
+    let bestScore = -Infinity;
+    for (let i = 0; i < MAX_COINS; i++) {
+      const c = this.coins[i];
+      const sc = c.z > 2 ? c.z + 1000 : -c.z;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = i;
+      }
+    }
+    const c = this.coins[bestIdx];
+    c.alive = true;
+    c.x = x;
+    c.y = y;
+    c.z = z;
+    c.sky = sky;
+    c.ringId = ringId;
+    this.coinCursor = (bestIdx + 1) % MAX_COINS;
   }
 
   // ===================================================================== spawning
@@ -1599,10 +1964,38 @@ export class Game {
     this.addObstacle("over", lane, z, 0.7, 1.3, `over${v}`, () => (v === 0 ? this.assets.makeOverhead() : this.props.makeOver(v)));
   }
 
-  private addTrain(lane: number, zNear: number, cars: number, pal: number, graf: boolean, extra = 0, freight = false) {
+  private addTrain(
+    lane: number,
+    zNear: number,
+    cars: number,
+    pal: number,
+    graf: boolean,
+    extra = 0,
+    freight = false,
+    style?: "metro" | "freight" | "bullet" | "maglev"
+  ) {
     const len = cars * CAR_LEN;
     const head = extra > 0;
-    if (freight) {
+    const b = this.biomeAt(zNear);
+    let st = style;
+    if (!st) {
+      if (b.isRiftDim || b.id === "neon" || b.id === "sky") {
+        st = Math.random() < 0.55 ? "maglev" : Math.random() < 0.5 ? "bullet" : freight ? "freight" : "metro";
+      } else if (freight) {
+        st = "freight";
+      } else if (extra >= 25 || b.id === "sakura" || (extra > 0 && Math.random() < 0.55) || Math.random() < 0.28) {
+        st = "bullet";
+      } else {
+        st = "metro";
+      }
+    }
+    if (st === "maglev") {
+      const v = pal % 4;
+      this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `mglv${cars}|${v}|${head ? 1 : 0}`, () => makeMaglevTrain(cars, v, head), extra, TRAIN_TOP);
+    } else if (st === "bullet") {
+      const v = pal % 4;
+      this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `blt${cars}|${v}|${head ? 1 : 0}`, () => makeBulletTrain(cars, v, head), extra, TRAIN_TOP);
+    } else if (st === "freight") {
       const v = pal % 4;
       this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `f${cars}|${v}`, () => this.props.makeFreight(cars, v), extra, TRAIN_TOP);
     } else {
@@ -1666,20 +2059,14 @@ export class Game {
         break;
       }
     }
-    const mesh = this.props.makePickup(kind);
+    const mesh = this.acquirePickup(kind);
     mesh.position.set(laneX(lane), y, z);
     this.scene.add(mesh);
     this.pickups.push({ kind, mesh, lane, x: laneX(lane), y, z });
   }
 
-  /**
-   * Empty track between one row's end and the next row's start.
-   * Scales with speed so reaction time stays roughly constant; the 0.2·d term
-   * tightens it as the run goes on. Kept as a method so density tooling can
-   * measure the real spacing instead of re-deriving the formula and drifting.
-   */
   private rowGap(speed: number, d: number): number {
-    return 3.0 + Math.max(speed, 20) * (0.40 - 0.13 * d);
+    return 4.0 + Math.max(speed, 16) * (0.58 - 0.14 * d);
   }
 
   private spawnRow(z0: number): number {
@@ -1696,8 +2083,8 @@ export class Game {
     if (this.power.jet > 0) return this.rowAir(z0);
     if (this.rows <= 2) return this.rowCoins(z0);
     const inTun = this.inTunnelAhead();
-    const rift = this.forced === "rift";
-    const mine = this.forced === "mine";
+    const rift = !!b.isRiftDim;
+    const mine = !!b.isUnderground;
 
     // dimension portal
     const dAhead = this.distance - z0;
@@ -1707,48 +2094,56 @@ export class Game {
     }
 
     const W: Record<string, number> = {
-      coins: 0.7 - d * 0.2,
+      coins: 0.65 - d * 0.2,
       low: 1.5,
       over: 1.3,
-      train: 8 + d * 3,
-      trainwall: d > 0.02 ? 2.4 + d : 0.5,
-      convoy: 6.5 + d * 2,
+      train: 11 + d * 4,
+      trainwall: d > 0.02 ? 3.8 + d * 1.4 : 1.0,
+      convoy: 8.5 + d * 3,
+      station: d > 0.02 ? 6.5 + d * 3 : 2.0,
       combo: 0.8 + d,
       seq: d > 0.15 ? 1 : 0,
-      oncoming: 30 + d * 8,
-      express: d > 0.01 ? 24 + d * 6 : 0,
-      crawler: 18,
-      traffic: 26 + d * 6,
-      switcher: d > 0.02 ? 10 + d * 4 : 0,
+      oncoming: 35 + d * 10,
+      express: d > 0.01 ? 30 + d * 8 : 5,
+      crawler: 22,
+      traffic: 32 + d * 8,
+      switcher: d > 0.02 ? 14 + d * 5 : 0,
       avalanche: d > 0.03 ? 6 : 0,
-      skyfall: d > 0.02 ? 5.5 + d * 3 : 1.8,
+      skyfall: d > 0.01 ? 8.5 + d * 4 : 3.2,
+      meteor: d > 0.02 ? 6.0 + d * 3 : 1.5,
       pole: d > 0.05 ? 3.5 : 0,
       crumble: d > 0.03 ? 3.5 : 0,
       barrels: d > 0.01 ? 1.1 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
-      block: 1.5,
-      pit: d > 0.02 ? 1.1 : 0.4,
-      laser: d > 0.05 ? 1.0 : 0,
+      block: 1.6,
+      pit: d > 0.02 ? 1.2 : 0.4,
+      laser: d > 0.05 ? 1.1 : 0,
       swing: d > 0.12 ? 0.7 : 0,
-      vent: d > 0.04 ? 0.6 : 0,
-      drop: d > 0.06 ? 1.2 : 0,
+      vent: d > 0.04 ? 0.7 : 0,
+      drop: d > 0.04 ? 2.4 : 0.8,
       tunnel: 0.9,
-      vehicles: 1.3,
+      vehicles: 1.6,
       crates: 1.4,
       jersey: d > 0.01 ? 1.0 : 0.5,
-      beam: 1.2,
+      beam: 1.4,
       handcar: d > 0.03 ? 1.0 : 0,
       yard: d > 0.05 ? 1.0 : 0,
       rockslide: d > 0.02 ? 5 + d * 2 : 0,
       geyser: d > 0.04 ? 3.5 : 0,
-      freightroll: d > 0.03 ? 6 + d * 2 : 0,
+      freightroll: d > 0.02 ? 10 + d * 4 : 0,
+      saw: d > 0.02 ? 4.2 + d * 2.2 : 1.0,
+      bomb: d > 0.02 ? 3.8 + d * 2.0 : 0.9,
+      drone: d > 0.02 ? 4.0 + d * 2.0 : 0.9,
+      press: d > 0.04 ? 3.2 + d * 1.8 : 0,
+      arc: d > 0.02 ? 3.5 + d * 1.8 : 0.7,
     };
     if (inTun) {
       W.swing = 0;
       W.tunnel = 0;
       W.drop = 0;
       W.skyfall = 0;
+      W.meteor = 0;
       W.train *= 1.4;
       W.oncoming *= 1.6;
       W.trainwall *= 0.5;
@@ -1758,56 +2153,59 @@ export class Game {
       W.rockslide = 0;
       W.geyser = 0;
       W.freightroll *= 0.5;
+      W.press = 0;
     }
     if (mine) {
       W.tunnel = 0;
       W.swing = 0;
-      W.coins *= 2.4;
-      W.train *= 0.35;
-      W.trainwall = 0;
-      W.convoy = 0;
-      W.oncoming = 0;
+      W.coins *= 2.0;
+      W.train *= 0.75;
+      W.trainwall *= 0.4;
+      W.convoy *= 0.5;
+      W.oncoming *= 0.6;
       W.block *= 1.4;
       W.drop = 0;
       W.skyfall = 0;
-      W.express = 0;
-      W.crawler = 0;
+      W.meteor = 0;
+      W.express *= 0.4;
+      W.crawler *= 0.6;
       W.gate = 0;
-      W.rockslide = 0;
+      W.rockslide *= 1.3;
       W.geyser *= 1.5;
-      W.freightroll = 0;
+      W.freightroll *= 0.5;
+      W.press = 0;
     }
     if (rift) {
       W.tunnel = 0;
-      W.coins *= 1.8;
-      W.pit *= 1.8;
-      W.train *= 0.35;
-      W.trainwall = 0;
-      W.convoy = 0;
-      W.oncoming = 0;
-      W.laser *= 1.3;
+      W.coins *= 1.7;
+      W.pit *= 1.7;
+      W.train *= 0.8;
+      W.trainwall *= 0.5;
+      W.convoy *= 0.6;
+      W.oncoming *= 0.7;
+      W.express *= 0.7;
+      W.laser *= 1.4;
+      W.arc *= 1.5;
+      W.drone *= 1.4;
       W.block *= 1.3;
       W.swing = 0;
-      W.express = 0;
-      W.crawler = 0;
-      W.skyfall *= 0.6;
+      W.skyfall *= 1.25;
+      W.meteor *= 1.35;
       W.rockslide = 0;
       W.geyser = 0;
-      W.freightroll = 0;
     }
     if (mine || rift) {
-      W.switcher = 0;
+      W.switcher *= 0.5;
       W.pole = 0;
       W.crumble = 0;
-      W.traffic *= 0.3;
+      W.traffic *= 0.55;
       W.vehicles = 0;
       W.handcar = 0;
       W.yard = 0;
-      W.freightroll = 0;
     }
     // rows that cover all three lanes have no lane to spare for a moving-train corridor:
-    // while one is being swept they would park a hazard the train then drives through
-    if (this.heldLane.some(Boolean)) {
+    // while one is being swept or has an active conflict they would park a hazard in its path
+    if (this.heldLane.some(Boolean) || [0, 1, 2].some((l) => this.laneConflicts(l, z0 - 20, 48, 0))) {
       W.trainwall = 0;
       W.gate = 0;
       W.sweeper = 0;
@@ -1841,6 +2239,8 @@ export class Game {
         const l2 = this.rowTrain(z0 - l1 - 5, d);
         return l1 + l2 + 5;
       }
+      case "station":
+        return this.rowStation(z0, d);
       case "combo":
         return this.rowCombo(z0);
       case "seq":
@@ -1859,6 +2259,8 @@ export class Game {
         return this.rowAvalanche(z0, d);
       case "skyfall":
         return this.rowSkyFall(z0, d);
+      case "meteor":
+        return this.rowMeteorShower(z0, d);
       case "pole":
         return this.rowPole(z0);
       case "crumble":
@@ -1901,6 +2303,16 @@ export class Game {
         return this.rowGeyser(z0, d);
       case "freightroll":
         return this.rowFreightRoll(z0, d);
+      case "saw":
+        return this.rowSaw(z0, d);
+      case "bomb":
+        return this.rowBomb(z0, d);
+      case "drone":
+        return this.rowDrone(z0, d);
+      case "press":
+        return this.rowPress(z0, d);
+      case "arc":
+        return this.rowArc(z0, d);
       default:
         return this.rowCoins(z0);
     }
@@ -1912,7 +2324,8 @@ export class Game {
 
   /** busy line: several trains per lane thundering at the runner at different speeds, one after another */
   private rowTraffic(z0: number, d: number) {
-    const { free, others } = this.splitLanes();
+    const { free, others } = this.splitLanes(z0 - 30, 60, 20);
+    if (!others.length) return this.rowCoins(z0);
     const blocked = Math.random() < 0.5 + d * 0.3 ? others : [pick(others)];
     const pal = rnd(6);
     let used = 0;
@@ -1923,11 +2336,15 @@ export class Game {
       let delta = 2 + rnd(8);
       for (let i = 0; i < waves; i++) {
         const cars = 1 + rnd(3);
-        this.addTrain(l, this.moverZ(z0 - delta, extra), cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
-        used = Math.max(used, delta + cars * CAR_LEN);
-        delta += cars * CAR_LEN + 22 + rnd(16);
+        const len = cars * CAR_LEN;
+        const zNear = this.moverZ(z0 - delta, extra);
+        if (this.laneConflicts(l, zNear - len / 2, len, extra)) break;
+        this.addTrain(l, zNear, cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
+        used = Math.max(used, delta + len);
+        delta += len + 22 + rnd(16);
       }
     }
+    if (!used) return this.rowCoins(z0);
     this.coinLine(free, z0 - 1, z0 - used + 4, 0.9, 2.2);
     if (Math.random() < 0.25) this.maybePickup(free, z0 - 14, 0.4);
     this.safe = free;
@@ -1936,20 +2353,25 @@ export class Game {
 
   /** a train that horns, then slides across to the neighbouring lane while it charges you */
   private rowSwitcher(z0: number) {
-    // it sweeps both its lanes, so both must be clear of traffic
-    const open = this.pickLanes(3);
-    if (open.length < 2) return this.rowMovers(z0, 0.5, false);
-    const a = open[0];
-    const b = open[1];
-    const c = [0, 1, 2].find((l) => l !== a && l !== b)!;
+    // it sweeps only adjacent neighbouring lanes (so it never crosses an intermediate lane), and both must be clear
     const extra = 22 + rnd(8);
     const cars = 1 + rnd(2);
-    this.addTrain(a, this.moverZ(z0 - 4, extra), cars, rnd(6), Math.random() < 0.5, extra, Math.random() < 0.3);
+    const len = cars * CAR_LEN;
+    const zNear = this.moverZ(z0 - 4, extra);
+    const open = new Set(this.openLanes(zNear - len / 2, len, extra));
+    const pairs = shuffle<[number, number]>([[0, 1], [1, 0], [1, 2], [2, 1]]).filter(([x, y]) => open.has(x) && open.has(y));
+    if (!pairs.length) return this.rowMovers(z0, 0.5, false);
+    const [a, b] = pairs[0];
+    const c = [0, 1, 2].find((l) => l !== a && l !== b)!;
+    this.addTrain(a, zNear, cars, rnd(6), Math.random() < 0.5, extra, Math.random() < 0.3);
     const o = this.lastOb();
     o.data = 31;
     o.sw = { from: a, to: b, t: 0 };
     o.st = 0;
-    this.holdLane(b, o.arrive!, 12 + (CORRIDOR * extra) / (Math.max(this.baseSp, 4) + extra));
+    const v = Math.max(this.baseSp, 4);
+    const holdDur = ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra);
+    this.holdLane(a, o.arrive!, holdDur);
+    this.holdLane(b, o.arrive!, holdDur);
     this.coinLine(c, z0, z0 - 24, 0.9, 2.2);
     this.safe = c;
     return 26;
@@ -1957,7 +2379,8 @@ export class Game {
 
   /** boulders rolling down the lanes at different speeds - dodge sideways */
   private rowAvalanche(z0: number, d: number) {
-    const { free, others } = this.splitLanes();
+    const { free, others } = this.splitLanes(z0 - 18, 36, 15);
+    if (!others.length) return this.rowCoins(z0);
     const lanes = d > 0.2 || Math.random() < 0.45 ? others : [pick(others)];
     let span = 0;
     for (const l of lanes) {
@@ -1965,12 +2388,15 @@ export class Game {
       const extra = 11 + rnd(9); // one speed per lane
       let delta = 2 + rnd(6);
       for (let i = 0; i < n; i++) {
-        const o = this.addObstacle("block", l, this.moverZ(z0 - delta, extra), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
+        const z = this.moverZ(z0 - delta, extra);
+        if (this.laneConflicts(l, z, 2.1, extra)) break;
+        const o = this.addObstacle("block", l, z, 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
         o.phase = Math.random() * 6;
         span = Math.max(span, delta + 3);
         delta += 14 + rnd(8);
       }
     }
+    if (!span) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - span - 8, 0.9, 2.1);
     this.safe = free;
     return span + 8;
@@ -1993,7 +2419,7 @@ export class Game {
       this.maybePickup(lane, pkZ, 1);
     }
     for (let z = from - 2; z > from - span + 1.5; z -= 2.2) if (!give || Math.abs(z - pkZ) > 2.6) this.addCoin(x, 0.9, z);
-    if (give || d < 0.04 || this.heldLane[lane] || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
+    if (give || d < 0.04 || this.heldLane[lane] || this.laneConflicts(lane, pkZ, 4, 0) || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
     if (Math.random() < 0.6) {
       this.addLow(lane, pkZ);
       this.coinArc(lane, pkZ);
@@ -2004,40 +2430,84 @@ export class Game {
   }
 
   /**
-   * Bombardment from the sky: boulders, cargo containers and even whole train cars crash down
-   * onto telegraphed spots. At most two lanes are hammered so a dodge always exists; every landing
-   * zone is marked with a pulsing decal long before the payload drops.
+   * Bombardment from the sky: meteors, orbital pods, steel girders, buses, boulders,
+   * cargo containers, rift obelisks and train cars crash down onto telegraphed spots.
    */
   private rowSkyFall(z0: number, d: number) {
-    const hit = this.pickLanes(Math.random() < 0.4 + d * 0.3 ? 2 : 1);
+    const hit = this.pickLanes(Math.random() < 0.45 + d * 0.35 ? 2 : 1, z0 - 20, 44, 0);
     if (!hit.length) return this.rowCoins(z0);
     const free = [0, 1, 2].filter((l) => !hit.includes(l));
-    const n = 2 + rnd(1 + Math.round(d * 2));
+    const n = 2 + rnd(2 + Math.round(d * 2));
+    const b = this.biomeAt(z0);
     let span = 0;
     for (let i = 0; i < n; i++) {
       const lane = pick(hit);
-      const z = z0 - 2 - i * (12 + rnd(8));
+      const z = z0 - 2 - i * (11 + rnd(7));
+      if (this.laneConflicts(lane, z, CAR_LEN, 0)) continue;
       const r = Math.random();
       let o: Obstacle;
-      if (r < 0.4) o = this.addBlock(lane, z, 3); // granite boulder
-      else if (r < 0.72) o = this.addBlock(lane, z, rnd(3)); // cargo container
-      else {
-        // a train car dropped from a crane / flying freight - lands as a climbable wagon
-        this.addTrain(lane, z + CAR_LEN / 2, 1, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.5);
+      if ((b.isRiftDim || b.id === "neon") && r < 0.28) {
+        o = this.addObstacle("block", lane, z, OBELISK_LEN, 1.15, "skyOb", () => makeRiftObelisk(), 0, OBELISK_H, 40);
+      } else if (r < 0.2) {
+        o = this.addObstacle("block", lane, z, METEOR_LEN, 1.15, "skyMet", () => makeMeteor(), 0, METEOR_H, 41);
+      } else if (r < 0.38) {
+        o = this.addObstacle("block", lane, z, POD_LEN, 1.15, "skyPod", () => makeSupplyPod(), 0, POD_H, 42);
+      } else if (r < 0.54) {
+        o = this.addObstacle("block", lane, z, GIRDER_LEN, 1.15, "skyGird", () => makeSteelGirder(), 0, GIRDER_H, 43);
+      } else if (r < 0.7) {
+        o = this.addBlock(lane, z, 3); // granite boulder
+      } else if (r < 0.85) {
+        o = this.addBlock(lane, z, rnd(3)); // cargo container
+      } else {
+        // a train car dropped from above - lands as a climbable wagon
+        this.addTrain(lane, z + CAR_LEN / 2, 1, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.45);
         o = this.lastOb();
       }
-      this.armDrop(o, 26 + Math.random() * 12);
+      this.armDrop(o, 26 + Math.random() * 14);
       span = Math.max(span, z0 - z + o.len / 2);
     }
+    if (!span) return this.rowCoins(z0);
     const cl = free.length ? free[rnd(free.length)] : hit[0];
     this.coinLine(cl, z0 - 1, z0 - span, 0.9, 2.1);
     this.safe = cl;
-    if (Math.random() < 0.4) this.maybePickup(cl, z0 - span * 0.5, 0.6);
+    if (Math.random() < 0.45) this.maybePickup(cl, z0 - span * 0.5, 0.65);
+    return span + 6;
+  }
+
+  /** rapid multi-wave meteor / orbital debris shower across up to 2 lanes */
+  private rowMeteorShower(z0: number, d: number) {
+    const hit = this.pickLanes(2, z0 - 24, 52, 0);
+    if (!hit.length) return this.rowCoins(z0);
+    const free = [0, 1, 2].find((l) => !hit.includes(l)) ?? this.safe;
+    const count = 3 + rnd(2 + Math.round(d * 2));
+    const b = this.biomeAt(z0);
+    let span = 0;
+    for (let i = 0; i < count; i++) {
+      const lane = hit[i % hit.length];
+      const z = z0 - 2 - i * (9 + rnd(5));
+      if (this.laneConflicts(lane, z, METEOR_LEN + 2, 0)) continue;
+      let o: Obstacle;
+      if (b.isRiftDim && i % 2 === 0) {
+        o = this.addObstacle("block", lane, z, OBELISK_LEN, 1.15, "skyOb", () => makeRiftObelisk(), 0, OBELISK_H, 40);
+      } else if (i % 3 === 1) {
+        o = this.addObstacle("block", lane, z, POD_LEN, 1.15, "skyPod", () => makeSupplyPod(), 0, POD_H, 42);
+      } else {
+        o = this.addObstacle("block", lane, z, METEOR_LEN, 1.15, "skyMet", () => makeMeteor(), 0, METEOR_H, 41);
+      }
+      this.armDrop(o, 28 + Math.random() * 14);
+      span = Math.max(span, z0 - z + o.len / 2);
+    }
+    if (!span) return this.rowCoins(z0);
+    this.coinLine(free, z0 - 1, z0 - span, 0.9, 2.0);
+    this.safe = free;
+    if (Math.random() < 0.4) this.maybePickup(free, z0 - span * 0.5, 0.5);
     return span + 6;
   }
 
   /** puts a payload in the sky above its landing zone: only the payload is hidden, its warning decal stays visible */
   private armDrop(o: Obstacle, height: number) {
+    ensureDropMark(o.mesh, 2.4, o.len + 0.6);
+    o.parts.mark = o.mesh.getObjectByName("mark") ?? null;
     o.drop = { state: 0, y: height, vy: 0 };
     o.mesh.visible = true;
     for (const c of o.mesh.children) if (c.name !== "mark") c.visible = false;
@@ -2053,7 +2523,7 @@ export class Game {
   /** floating pickup token at an arbitrary air position (dive paths, jetpack lanes) */
   private airPickupAt(x: number, y: number, z: number) {
     const kind = pick(AIR_PICKUPS);
-    const mesh = this.props.makePickup(kind);
+    const mesh = this.acquirePickup(kind);
     mesh.position.set(x, y, z);
     this.scene.add(mesh);
     this.pickups.push({ kind, mesh, lane: 1, x, y, z });
@@ -2071,14 +2541,16 @@ export class Game {
   /** rotten planks over the track: the cracks glow, then the deck collapses into a shaft */
   private rowCrumble(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.25 + d * 0.3 ? 1 : 0);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 4, CRUMBLE_LEN);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       const o = this.addObstacle("pit", l, z0 - 4, CRUMBLE_LEN, 1.2, "crumble", () => makeCrumble(), 0, 0, 36);
       o.st = 0;
       this.coinArc(l, z0 - 4, 3.4);
     }
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    this.coinLine(free[0], z0, z0 - 8, 0.9);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 8, 0.9);
+    this.safe = free;
     return 11;
   }
 
@@ -2099,18 +2571,20 @@ export class Game {
 
   private rowLow(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) this.addLow(l, z0 - 2);
     const cl = lanes[rnd(lanes.length)];
     this.coinArc(cl, z0 - 2);
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    if (free.length) this.coinLine(free[0], z0 - 0, z0 - 5, 0.9);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l));
+    if (free !== undefined) this.coinLine(free, z0 - 0, z0 - 5, 0.9);
     return 7;
   }
 
   private rowOver(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       this.addOver(l, z0 - 2);
       this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
@@ -2122,13 +2596,16 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.35 + d * 0.35;
-    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
+    const candidates = this.unholdHazard(two ? others : [others[rnd(2)]], free, z0 - 28, 56);
+    if (!candidates.length) return this.rowCoins(z0);
     const pal = rnd(6);
     const freight = Math.random() < 0.42;
     let maxLen = 0;
-    for (const l of blocked) {
+    for (const l of candidates) {
       const cars = 1 + rnd(4);
       const ramp = Math.random() < 0.55;
+      const totalLen = (ramp ? RAMP_LEN : 0) + cars * CAR_LEN;
+      if (this.laneConflicts(l, z0 - totalLen / 2, totalLen, 0)) continue;
       let zn = z0;
       let used = 0;
       if (ramp) {
@@ -2145,15 +2622,18 @@ export class Game {
       }
       maxLen = Math.max(maxLen, used);
     }
+    if (!maxLen) return this.rowCoins(z0);
     const r = Math.random();
-    if (maxLen > 14 && r < 0.3) {
-      this.addLow(free, z0 - maxLen * 0.5);
-      this.coinArc(free, z0 - maxLen * 0.5);
-    } else if (maxLen > 14 && r < 0.45) {
-      this.addOver(free, z0 - maxLen * 0.5);
-    } else if (maxLen > 18 && r < 0.55) {
-      this.addPit(free, z0 - maxLen * 0.5);
-      this.coinArc(free, z0 - maxLen * 0.5, 3);
+    if (!this.heldLane[free] && !this.laneConflicts(free, z0 - maxLen * 0.5, 6, 0)) {
+      if (maxLen > 14 && r < 0.3) {
+        this.addLow(free, z0 - maxLen * 0.5);
+        this.coinArc(free, z0 - maxLen * 0.5);
+      } else if (maxLen > 14 && r < 0.45) {
+        this.addOver(free, z0 - maxLen * 0.5);
+      } else if (maxLen > 18 && r < 0.55) {
+        this.addPit(free, z0 - maxLen * 0.5);
+        this.coinArc(free, z0 - maxLen * 0.5, 3);
+      }
     }
     this.coinLine(free, z0 - 1, z0 - maxLen + 2, 0.9, 2.2);
     this.safe = free;
@@ -2162,10 +2642,12 @@ export class Game {
 
   /** all three lanes covered by trains: climb the ramp lane and surf the roofs */
   private rowTrainWall(z0: number) {
-    const rampLane0 = rnd(3);
-    // the climb lane must not sit in a mover corridor either
-    const rampLane = this.heldLane[rampLane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? rampLane0) : rampLane0;
     const cars = 2 + rnd(3);
+    const spanLen = RAMP_LEN + (cars + 1) * CAR_LEN + 6;
+    if ([0, 1, 2].some((l) => this.heldLane[l] || this.laneConflicts(l, z0 - spanLen / 2, spanLen, 0))) {
+      return this.rowTrain(z0, 0.5);
+    }
+    const rampLane = rnd(3);
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
     let maxLen = 0;
@@ -2190,16 +2672,23 @@ export class Game {
   }
 
   private rowOncoming(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
-    const others = [0, 1, 2].filter((l) => l !== free);
-    const two = d > 0.25 && Math.random() < 0.4;
-    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
     const extra = 22;
-    const sp = Math.max(this.speed, 20);
-    const zs = z0 * ((sp + extra) / sp);
+    const zNear = this.moverZ(z0, extra);
+    const { free, others } = this.splitLanes(zNear - CAR_LEN * 1.5, CAR_LEN * 3, extra);
+    if (!others.length) return this.rowCoins(z0);
+    const two = d > 0.25 && Math.random() < 0.4;
+    const blocked = two ? others : [pick(others)];
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
-    for (const l of blocked) this.addTrain(l, zs, 1 + rnd(3), pal, false, extra, freight);
+    let placed = 0;
+    for (const l of blocked) {
+      const cars = 1 + rnd(3);
+      const len = cars * CAR_LEN;
+      if (this.laneConflicts(l, zNear - len / 2, len, extra)) continue;
+      this.addTrain(l, zNear, cars, pal, false, extra, freight);
+      placed++;
+    }
+    if (!placed) return this.rowCoins(z0);
     this.coinLine(free, z0 - 1, z0 - 18, 0.9, 2.2);
     this.safe = free;
     return 22;
@@ -2210,16 +2699,24 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = d > 0.02 && Math.random() < 0.58;
-    const blocked = this.unholdHazard(two ? others : [others[rnd(2)]], free);
-    const sp = Math.max(this.speed, 20);
+    const blocked = two ? others : [others[rnd(2)]];
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
-    for (const l of blocked) {
+    let placed = 0;
+    for (const cand of blocked) {
       const extra = fast ? 30 + rnd(10) : 7 + rnd(4);
       const cars = 1 + rnd(fast ? 2 : 3);
-      const zs = (z0 - rnd(12)) * ((sp + extra) / sp);
-      this.addTrain(l, zs, cars, pal, Math.random() < 0.5, extra, freight);
+      const len = cars * CAR_LEN;
+      const zNear = this.moverZ(z0 - rnd(12), extra);
+      let l: number | undefined = cand;
+      if (this.heldLane[l] || this.laneConflicts(l, zNear - len / 2, len, extra)) {
+        l = [0, 1, 2].find((x) => x !== free && !this.heldLane[x] && !this.laneConflicts(x, zNear - len / 2, len, extra));
+      }
+      if (l === undefined) continue;
+      this.addTrain(l, zNear, cars, pal, Math.random() < 0.5, extra, freight);
+      placed++;
     }
+    if (!placed) return this.rowCoins(z0);
     this.coinLine(free, z0 - 1, z0 - 20, 0.9, 2.2);
     if (Math.random() < 0.3) this.maybePickup(free, z0 - 12, 0.4);
     this.safe = free;
@@ -2228,18 +2725,21 @@ export class Game {
 
   /** rolling barrels: jump them */
   private rowBarrels(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
-    const others = [0, 1, 2].filter((l) => l !== free);
-    const lanes = this.unholdHazard(d > 0.15 && Math.random() < 0.5 ? others : [others[rnd(2)]], free);
     const extra = 13;
-    const sp = Math.max(this.speed, 20);
+    const { free, others } = this.splitLanes(this.moverZ(z0 - 10, extra), 20, extra);
+    if (!others.length) return this.rowCoins(z0);
+    const lanes = d > 0.15 && Math.random() < 0.5 ? others : [pick(others)];
+    let placed = 0;
     for (const l of lanes) {
       const n = 1 + rnd(2);
       for (let i = 0; i < n; i++) {
-        const z = (z0 - 2 - i * 9) * ((sp + extra) / sp);
+        const z = this.moverZ(z0 - 2 - i * 9, extra);
+        if (this.laneConflicts(l, z, 1.3, extra)) break;
         this.addObstacle("low", l, z, 1.3, 0.62, "barrel", () => makeBarrel(), extra, 0, 7);
+        placed++;
       }
     }
+    if (!placed) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - 16, 0.9, 2.1);
     this.safe = free;
     return 20;
@@ -2266,7 +2766,7 @@ export class Game {
 
   private rowCombo(z0: number) {
     const kinds = [0, 1, 2].map(() => rnd(3));
-    for (let l = 0; l < 3; l++) if (this.heldLane[l]) kinds[l] = 0; // never park a hazard in a mover corridor
+    for (let l = 0; l < 3; l++) if (this.heldLane[l] || this.laneConflicts(l, z0 - 2, 4, 0)) kinds[l] = 0; // never park a hazard in a mover corridor
     if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
     for (let l = 0; l < 3; l++) {
       if (kinds[l] === 1) {
@@ -2279,10 +2779,12 @@ export class Game {
   }
 
   private rowSeq(z0: number) {
-    const lane0 = rnd(3);
-    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
     const n = 2 + rnd(2);
     const dz = Math.max(16, Math.max(this.speed, 22) * 0.95);
+    const span = (n - 1) * dz + 4;
+    const cand = this.pickLanes(1, z0 - span / 2, span, 0);
+    if (!cand.length) return this.rowCoins(z0);
+    const lane = cand[0];
     for (let i = 0; i < n; i++) {
       const z = z0 - 2 - i * dz;
       if (i % 2 === 0) {
@@ -2303,15 +2805,18 @@ export class Game {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.3 + d * 0.3;
-    const blocked = this.unholdHazard(two ? others : [pick(others)], free);
+    const blocked = this.unholdHazard(two ? others : [pick(others)], free, z0 - 6, 12);
+    if (!blocked.length) return this.rowCoins(z0);
     let maxLen = 0;
     for (const l of blocked) {
       const v = pick(b.blocks);
       const def = BLOCK_DEFS[v];
+      if (this.laneConflicts(l, z0 - 1 - def.len / 2, def.len, 0)) continue;
       this.addBlock(l, z0 - 1, v);
       if (Math.random() < 0.6) this.coinLine(l, z0 - 1, z0 - def.len, def.h + 0.9, 1.5);
       maxLen = Math.max(maxLen, def.len);
     }
+    if (!maxLen) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - maxLen - 3, 0.9, 2.1);
     this.safe = free;
     return maxLen + 5;
@@ -2319,26 +2824,30 @@ export class Game {
 
   private rowPit(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 3, 6);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       this.addPit(l, z0 - 3);
       this.coinArc(l, z0 - 3, 3.4);
     }
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    this.coinLine(free[0], z0, z0 - 7, 0.9);
-    if (Math.random() < 0.25) this.maybePickup(free[0], z0 - 3, 0.5);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 7, 0.9);
+    if (Math.random() < 0.25) this.maybePickup(free, z0 - 3, 0.5);
+    this.safe = free;
     return 9;
   }
 
   private rowLaser(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       this.addLaser(l, z0 - 2, Math.random() < 0.5);
       this.coinLine(l, z0 + 1, z0 - 5, 0.9, 2.2);
     }
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    this.coinLine(free[0], z0, z0 - 6, 0.9);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 6, 0.9);
+    this.safe = free;
     return 7;
   }
 
@@ -2350,39 +2859,171 @@ export class Game {
 
   private rowVent(z0: number, d: number) {
     const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
       this.coinArc(l, z0 - 2, 3);
     }
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    this.coinLine(free[0], z0, z0 - 6, 0.9);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 6, 0.9);
+    this.safe = free;
     return 7;
   }
 
   private rowDrop(z0: number) {
-    const lane0 = rnd(3);
-    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
-    const v = pick(this.biomeAt(z0).blocks);
-    const o = this.addBlock(lane, z0 - 2, v);
-    o.drop = { state: 0, y: 24, vy: 0 };
-    o.mesh.visible = false;
-    const m = this.part(o, "mark");
-    if (m) m.visible = true;
+    const cand = this.pickLanes(1, z0 - 5, 8);
+    if (!cand.length) return this.rowCoins(z0);
+    const lane = cand[0];
+    const r = Math.random();
+    let o: Obstacle;
+    if (r < 0.35) o = this.addObstacle("block", lane, z0 - 3, METEOR_LEN, 1.15, "skyMet", () => makeMeteor(), 0, METEOR_H, 41);
+    else if (r < 0.65) o = this.addObstacle("block", lane, z0 - 3, GIRDER_LEN, 1.15, "skyGird", () => makeSteelGirder(), 0, GIRDER_H, 43);
+    else o = this.addBlock(lane, z0 - 2, pick(this.biomeAt(z0).blocks));
+    this.armDrop(o, 25);
     for (let l = 0; l < 3; l++) if (l !== lane) this.coinLine(l, z0, z0 - 12, 0.9, 2);
     return 14;
   }
 
+  /** busy station layout: stationary ramp-climb trains paired with a staggered train or oncoming express */
+  private rowStation(z0: number, d: number) {
+    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const others = [0, 1, 2].filter((l) => l !== free);
+    const pal = rnd(6);
+    let span = 0;
+    const l0 = others[0];
+    if (!this.heldLane[l0] && !this.laneConflicts(l0, z0 - 18, 34, 0)) {
+      this.addRamp(l0, z0);
+      for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l0), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, z0 - s);
+      const len = this.addTrain(l0, z0 - RAMP_LEN, 2, pal, true, 0, false, Math.random() < 0.45 ? "bullet" : undefined);
+      for (let z = z0 - RAMP_LEN - 1.5; z > z0 - RAMP_LEN - len + 1; z -= 1.9) this.addCoin(laneX(l0), TRAIN_TOP + 0.95, z);
+      span = Math.max(span, RAMP_LEN + len);
+    }
+    const l1 = others[1];
+    if (l1 !== undefined) {
+      const moving = d > 0.05 && Math.random() < 0.55;
+      const extra = moving ? 22 + rnd(12) : 0;
+      const cars = 1 + rnd(2);
+      const len = cars * CAR_LEN;
+      const zNear = moving ? this.moverZ(z0 - 6, extra) : z0 - 4;
+      if (!this.heldLane[l1] && !this.laneConflicts(l1, zNear - len / 2, len, extra)) {
+        this.addTrain(l1, zNear, cars, (pal + 2) % 6, false, extra, !moving && Math.random() < 0.5, moving ? "bullet" : undefined);
+        span = Math.max(span, (moving ? 14 : 4) + len);
+      }
+    }
+    if (!span) return this.rowCoins(z0);
+    this.coinLine(free, z0 - 1, z0 - span + 2, 0.9, 2.2);
+    if (Math.random() < 0.35) this.maybePickup(free, z0 - span * 0.5, 0.5);
+    this.safe = free;
+    return span + 4;
+  }
+
+  /** spinning track sawblades: stationary on lanes or sweeping across the rails */
+  private rowSaw(z0: number, d: number) {
+    const canSweep = !this.heldLane.some(Boolean) && ![0, 1, 2].some((l) => this.laneConflicts(l, z0 - 4, 8, 0));
+    if (canSweep && Math.random() < 0.38) {
+      const o = this.addObstacle("saw", 1, z0 - 3, 1.8, 1.05, "sawSweep", () => makeTrackSaw(true), 0, 0, 2);
+      o.phase = Math.random() * 6;
+      for (let l = 0; l < 3; l++) this.coinArc(l, z0 - 3, 3.2);
+      return 11;
+    }
+    const count = 1 + (Math.random() < 0.35 + d * 0.3 ? 1 : 0);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 3, 3);
+    if (!lanes.length) return this.rowCoins(z0);
+    for (const l of lanes) {
+      this.addObstacle("saw", l, z0 - 2.5, 1.6, 0.95, "saw", () => makeTrackSaw(false), 0, 0, 0);
+      this.coinArc(l, z0 - 2.5, 3);
+    }
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 6, 0.9);
+    this.safe = free;
+    return 9;
+  }
+
+  /** explosive rail mines / hazard canisters: lethal detonation on direct impact */
+  private rowBomb(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.35 + d * 0.35 ? 1 : 0);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2.5, 2.5);
+    if (!lanes.length) return this.rowCoins(z0);
+    for (const l of lanes) {
+      const o = this.addObstacle("bomb", l, z0 - 2.5, 1.4, 0.95, "bomb", () => makeMineBomb(), 0, 0, 0);
+      o.phase = Math.random() * 6;
+    }
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 7, 0.9, 2.0);
+    this.safe = free;
+    return 8;
+  }
+
+  /** hovering security drones: ankle-height (jump) or chest-height (slide under) */
+  private rowDrone(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.35 + d * 0.35 ? 1 : 0);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2.5, 2.5);
+    if (!lanes.length) return this.rowCoins(z0);
+    for (const l of lanes) {
+      const high = Math.random() < 0.5;
+      const o = this.addObstacle("drone", l, z0 - 2.5, 1.3, 1.0, `drone${high ? 1 : 0}`, () => makePatrolDrone(high), 0, 0, high ? 1 : 0);
+      o.phase = Math.random() * 6;
+      if (high) this.coinLine(l, z0 - 0.5, z0 - 4.5, 0.55, 1.4);
+      else this.coinArc(l, z0 - 2.5, 3);
+    }
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 7, 0.9);
+    this.safe = free;
+    return 8;
+  }
+
+  /** timed hydraulic crusher presses slamming onto the track */
+  private rowPress(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2.5, 2.5);
+    if (!lanes.length) return this.rowCoins(z0);
+    for (const l of lanes) {
+      const o = this.addObstacle("press", l, z0 - 2.5, 1.5, 1.15, "press", () => makeHydraulicPress());
+      o.phase = Math.random() * 2.6;
+    }
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 7, 0.9);
+    this.safe = free;
+    return 8;
+  }
+
+  /** high-voltage electric arc barriers (low jump or high slide) */
+  private rowArc(z0: number, d: number) {
+    const count = 1 + (Math.random() < 0.3 + d * 0.3 ? 1 : 0);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
+    for (const l of lanes) {
+      const high = Math.random() < 0.5;
+      const o = this.addObstacle("arc", l, z0 - 2, 0.9, 1.25, `arc${high ? 1 : 0}`, () => makeTeslaArc(high), 0, 0, high ? 1 : 0);
+      o.phase = Math.random() * 6;
+      if (high) this.coinLine(l, z0 - 0.2, z0 - 3.8, 0.55, 1.3);
+      else this.coinArc(l, z0 - 2, 3);
+    }
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 6, 0.9);
+    this.safe = free;
+    return 7;
+  }
+
   private rowPortal(z0: number) {
-    const lane0 = rnd(3);
-    // steering the player into a mover corridor would ambush them while they commit to the portal
-    const lane = this.heldLane[lane0] ? ([0, 1, 2].find((l) => !this.heldLane[l]) ?? lane0) : lane0;
+    const open = this.openLanes(z0 - 8, 28);
+    if (!open.length) {
+      // retry portal once a lane clears instead of placing it in front of an oncoming train
+      this.lastPortalDist = this.distance - z0 - PORTAL_EVERY + 60;
+      return this.rowCoins(z0);
+    }
+    const lane = open.includes(this.safe) ? this.safe : pick(open);
     const o = this.addObstacle("portal", lane, z0 - 2, 1.4, 1.4, "portal", () => this.props.makePortal());
     o.hit = false;
-    const others = this.unholdHazard([0, 1, 2].filter((l) => l !== lane), lane);
+    const others = this.unholdHazard([0, 1, 2].filter((l) => l !== lane), lane, z0 - 10, 26);
     const pal = rnd(6);
-    if (others[0] !== undefined) this.addTrain(others[0], z0 + 4, 2, pal, true, 0, Math.random() < 0.5);
-    if (others[1] !== undefined) this.addBlock(others[1], z0 - 1, pick([0, 1, 2]));
+    if (others[0] !== undefined && !this.laneConflicts(others[0], z0 + 4 - CAR_LEN, 2 * CAR_LEN, 0)) {
+      this.addTrain(others[0], z0 + 4, 2, pal, true, 0, Math.random() < 0.5);
+    }
+    if (others[1] !== undefined && !this.laneConflicts(others[1], z0 - 4, 8, 0)) {
+      this.addBlock(others[1], z0 - 1, pick([0, 1, 2]));
+    }
     this.coinLine(lane, z0 + 12, z0 - 1, 0.9, 1.8);
     // the alert fires when the portal is about to enter view (updateObstacleLogic), not here at spawn depth
     this.safe = lane;
@@ -2399,22 +3040,34 @@ export class Game {
     return 8;
   }
 
-  /** buses & cargo containers: the container is climbable, the bus is a wall */
+  /** buses, cargo containers, bulldozers & culvert pipes */
   private rowVehicles(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = Math.random() < 0.4 + d * 0.3;
-    const blocked = this.unholdHazard(two ? others : [pick(others)], free);
+    const blocked = this.unholdHazard(two ? others : [pick(others)], free, z0 - 8, Math.max(BUS_LEN, BOX_LEN));
+    if (!blocked.length) return this.rowCoins(z0);
     let maxLen = 0;
     for (const l of blocked) {
-      const bus = Math.random() < 0.5;
+      const r = Math.random();
       const v = rnd(5);
-      const len = bus ? BUS_LEN : BOX_LEN;
-      const h = bus ? BUS_H : BOX_H;
-      this.addObstacle("block", l, z0 - 1 - len / 2, len, 1.15, bus ? `bus${v % 4}` : `box${v}`, () => (bus ? makeBus(v) : makeContainer(v)), 0, h);
-      if (!bus && Math.random() < 0.7) this.coinLine(l, z0 - 1, z0 - len, h + 0.9, 1.6);
+      let len: number, h: number, key: string, mk: () => THREE.Group;
+      let climbable = false;
+      if (r < 0.34) {
+        len = BUS_LEN; h = BUS_H; key = `bus${v % 4}`; mk = () => makeBus(v);
+      } else if (r < 0.64) {
+        len = BOX_LEN; h = BOX_H; key = `box${v}`; mk = () => makeContainer(v); climbable = true;
+      } else if (r < 0.84) {
+        len = DOZER_LEN; h = DOZER_H; key = "dozer"; mk = () => makeDozer(); climbable = true;
+      } else {
+        len = PIPES_LEN; h = PIPES_H; key = "pipes"; mk = () => makePipeStack(); climbable = true;
+      }
+      if (this.laneConflicts(l, z0 - 1 - len / 2, len, 0)) continue;
+      this.addObstacle("block", l, z0 - 1 - len / 2, len, 1.15, key, mk, 0, h);
+      if (climbable && Math.random() < 0.7) this.coinLine(l, z0 - 1, z0 - len, h + 0.9, 1.6);
       maxLen = Math.max(maxLen, len + 1);
     }
+    if (!maxLen) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - maxLen - 3, 0.9, 2.1);
     this.safe = free;
     return maxLen + 5;
@@ -2422,7 +3075,8 @@ export class Game {
 
   private rowCrates(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       this.addObstacle("low", l, z0 - 2, 1.1, 1.2, "crates", () => makeCrates());
       this.coinArc(l, z0 - 2);
@@ -2434,25 +3088,29 @@ export class Game {
 
   /** concrete barriers in a zig-zag chicane */
   private rowJersey(z0: number, d: number) {
-    const a0 = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, 2);
-    const a = this.unholdHazard(a0, [0, 1, 2].find((l) => !a0.includes(l))!);
-    const b0 = [0, 1, 2].sort(() => Math.random() - 0.5).slice(0, d > 0.2 ? 2 : 1);
-    const b = this.unholdHazard(b0, [0, 1, 2].find((l) => !b0.includes(l))!);
+    const a0 = shuffle([0, 1, 2]).slice(0, 2);
+    const a = this.unholdHazard(a0, [0, 1, 2].find((l) => !a0.includes(l))!, z0 - 2, 2);
+    const b0 = shuffle([0, 1, 2]).slice(0, d > 0.2 ? 2 : 1);
+    const b = this.unholdHazard(b0, [0, 1, 2].find((l) => !b0.includes(l))!, z0 - 12, 2);
+    if (!a.length && !b.length) return this.rowCoins(z0);
     for (const l of a) this.addObstacle("low", l, z0 - 2, 0.8, 1.2, "jersey", () => makeJersey());
     for (const l of b) this.addObstacle("low", l, z0 - 12, 0.8, 1.2, "jersey", () => makeJersey());
-    const fa = [0, 1, 2].find((l) => !a.includes(l))!;
+    const fa = [0, 1, 2].find((l) => !a.includes(l)) ?? this.safe;
     this.coinLine(fa, z0, z0 - 6, 0.9, 2);
     const fb = [0, 1, 2].filter((l) => !b.includes(l));
-    this.coinLine(fb[rnd(fb.length)], z0 - 8, z0 - 16, 0.9, 2);
+    if (fb.length) this.coinLine(fb[rnd(fb.length)], z0 - 8, z0 - 16, 0.9, 2);
     return 17;
   }
 
-  /** overhead gantry beams: slide under */
+  /** overhead gantry beams & neon arches: slide under */
   private rowBeam(z0: number, d: number) {
     const count = 1 + rnd(d > 0.3 ? 3 : 2);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
+    const b = this.biomeAt(z0);
     for (const l of lanes) {
-      this.addObstacle("over", l, z0 - 2, 0.7, 1.3, "beam", () => makeBeam());
+      const neon = b.isRiftDim || b.id === "neon" || b.id === "sky" || Math.random() < 0.3;
+      this.addObstacle("over", l, z0 - 2, 0.7, 1.3, neon ? "neonArch" : "beam", () => (neon ? makeNeonArch() : makeBeam()));
       this.coinLine(l, z0 - 0.2, z0 - 4.2, 0.6, 1.3);
     }
     return 7;
@@ -2462,16 +3120,23 @@ export class Game {
   private rowHandcar(z0: number, d: number) {
     const free = clamp(this.safe + rnd(3) - 1, 0, 2);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const blocked = this.unholdHazard(Math.random() < 0.4 + d * 0.3 ? others : [pick(others)], free);
-    const sp = Math.max(this.speed, 20);
-    for (const l of blocked) {
+    const blocked = Math.random() < 0.4 + d * 0.3 ? others : [pick(others)];
+    let placed = 0;
+    for (const cand of blocked) {
       const extra = 9 + rnd(5);
       const n = 1 + rnd(2);
+      const l = !this.heldLane[cand] && !this.laneConflicts(cand, this.moverZ(z0 - 8, extra), 16, extra)
+        ? cand
+        : [0, 1, 2].find((x) => x !== free && !this.heldLane[x] && !this.laneConflicts(x, this.moverZ(z0 - 8, extra), 16, extra));
+      if (l === undefined) continue;
       for (let i = 0; i < n; i++) {
-        const zs = (z0 - 2 - i * 11 - rnd(6)) * ((sp + extra) / sp);
+        const zs = this.moverZ(z0 - 2 - i * 11 - rnd(6), extra);
+        if (this.laneConflicts(l, zs, 2.2, extra)) break;
         this.addObstacle("low", l, zs, 2.2, 0.95, "handcar", () => makeHandcar(), extra, 0, 20);
+        placed++;
       }
     }
+    if (!placed) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - 18, 0.9, 2.1);
     this.safe = free;
     return 21;
@@ -2479,20 +3144,24 @@ export class Game {
 
   /** rockslide: a wave of boulders tumbles across multiple lanes at staggered speeds */
   private rowRockslide(z0: number, d: number) {
-    const { free, others } = this.splitLanes();
+    const { free, others } = this.splitLanes(z0 - 18, 36, 15);
+    if (!others.length) return this.rowCoins(z0);
     const lanes = d > 0.15 || Math.random() < 0.5 ? others : [pick(others)];
     let span = 0;
     for (const l of lanes) {
       const n = 2 + rnd(2 + Math.round(d * 2));
+      const extra = 10 + rnd(10); // consistent speed per lane so boulders never overtake each other
       let delta = 2 + rnd(4);
       for (let i = 0; i < n; i++) {
-        const extra = 8 + rnd(14);
-        const o = this.addObstacle("block", l, this.moverZ(z0 - delta, extra), 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
+        const z = this.moverZ(z0 - delta, extra);
+        if (this.laneConflicts(l, z, 2.1, extra)) break;
+        const o = this.addObstacle("block", l, z, 2.1, 1.0, "boulder", () => makeBoulder(), extra, 99, 35);
         o.phase = Math.random() * 6;
         span = Math.max(span, delta + 3);
         delta += 8 + rnd(10);
       }
     }
+    if (!span) return this.rowCoins(z0);
     this.coinLine(free, z0, z0 - span - 6, 0.9, 2.0);
     if (Math.random() < 0.35) this.maybePickup(free, z0 - span * 0.5, 0.5);
     this.safe = free;
@@ -2502,34 +3171,40 @@ export class Game {
   /** geyser: timed steam vents that erupt periodically, blocking the lane when active */
   private rowGeyser(z0: number, d: number) {
     const count = 1 + rnd(d > 0.2 ? 3 : 2);
-    const lanes = this.unholdHazard([0, 1, 2].sort(() => Math.random() - 0.5).slice(0, count), this.safe);
+    const lanes = this.unholdHazard(shuffle([0, 1, 2]).slice(0, count), this.safe, z0 - 2, 2);
+    if (!lanes.length) return this.rowCoins(z0);
     for (const l of lanes) {
       const o = this.addObstacle("vent", l, z0 - 2, 1.5, 1.1, "vent", () => this.props.makeVent());
       o.phase = Math.random() * 3;
       this.coinArc(l, z0 - 2, 3);
     }
-    const free = [0, 1, 2].filter((l) => !lanes.includes(l));
-    this.coinLine(free[0], z0, z0 - 8, 0.9);
+    const free = [0, 1, 2].find((l) => !lanes.includes(l)) ?? this.safe;
+    this.coinLine(free, z0, z0 - 8, 0.9);
+    this.safe = free;
     return 9;
   }
 
-  /** rolling freight cars: individual train cars rolling toward the player at varying speeds */
+  /** rolling freight cars: individual train cars rolling toward the player cleanly spaced per lane */
   private rowFreightRoll(z0: number, d: number) {
-    const { free, others } = this.splitLanes();
+    const { free, others } = this.splitLanes(z0 - 28, 56, 20);
+    if (!others.length) return this.rowCoins(z0);
     const blocked = Math.random() < 0.5 + d * 0.3 ? others : [pick(others)];
     let span = 0;
     for (const l of blocked) {
       const n = 1 + rnd(2);
+      const extra = 12 + rnd(18); // one speed per lane so rear freight cars never ram front cars
       let delta = 3 + rnd(5);
       for (let i = 0; i < n; i++) {
-        const extra = 12 + rnd(18);
         const cars = 1;
         const pal = rnd(6);
-        this.addTrain(l, this.moverZ(z0 - delta, extra), cars, pal, Math.random() < 0.5, extra, Math.random() < 0.6);
+        const zNear = this.moverZ(z0 - delta, extra);
+        if (this.laneConflicts(l, zNear - CAR_LEN / 2, CAR_LEN, extra)) break;
+        this.addTrain(l, zNear, cars, pal, Math.random() < 0.5, extra, Math.random() < 0.6);
         span = Math.max(span, delta + CAR_LEN);
         delta += CAR_LEN + 14 + rnd(12);
       }
     }
+    if (!span) return this.rowCoins(z0);
     this.coinLine(free, z0 - 1, z0 - span + 4, 0.9, 2.2);
     if (Math.random() < 0.3) this.maybePickup(free, z0 - span * 0.4, 0.45);
     this.safe = free;
@@ -2539,7 +3214,7 @@ export class Game {
   /** rail-yard mix: every lane gets crates, a beam, a barrier or stays open */
   private rowYard(z0: number) {
     const kinds = [0, 1, 2].map(() => rnd(4));
-    for (let l = 0; l < 3; l++) if (this.heldLane[l]) kinds[l] = 0; // never park a hazard in a mover corridor
+    for (let l = 0; l < 3; l++) if (this.heldLane[l] || this.laneConflicts(l, z0 - 2, 4, 0)) kinds[l] = 0; // never park a hazard in a mover corridor
     if (kinds.every((k) => k !== 0)) kinds[rnd(3)] = 0;
     for (let l = 0; l < 3; l++) {
       const k = kinds[l];
@@ -2599,11 +3274,12 @@ export class Game {
       const y = this.diveY(t) + 0.9;
       const z = -DIVE_SPEED * (t - this.skyT);
       if (this.diveIdx % 4 === 0) {
+        const rid = this.nextRingId++;
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * TAU;
-          this.addCoin(x + Math.cos(a) * 1.0, y + Math.sin(a) * 1.0, z, true);
+          this.addCoin(x + Math.cos(a) * 1.0, y + Math.sin(a) * 1.0, z, true, rid);
         }
-      } else this.addCoin(x, y, z, true);
+      } else this.addCoin(x, y, z, true, 0);
       // power tokens ride the flight path too
       if (this.diveIdx % 12 === 6 && t > 1.6) this.airPickupAt(x, this.diveY(t) + 1.5, z);
       this.diveIdx++;
@@ -2664,8 +3340,9 @@ export class Game {
     const mult = this.scoreMult();
     this.scoreF += dz * mult * 0.6;
 
-    // timers
+    // timers (pause hoverboard decay while sky-diving or on a jetpack)
     for (const k of ["magnet", "jet", "x2", "boots", "hover", "drill", "rift"] as const) {
+      if (k === "hover" && (this.skyMode > 0 || this.power.jet > 0)) continue;
       if (this.power[k] > 0) {
         this.power[k] -= dt;
         if (this.power[k] <= 0) {
@@ -2683,6 +3360,16 @@ export class Game {
     if (this.inv > 0) this.inv -= dt;
     if (this.stumbleT > 0) this.stumbleT -= dt;
     if (this.stumbleAnim > 0) this.stumbleAnim -= dt;
+    if (this.edgeCooldown > 0) this.edgeCooldown -= dt;
+    if (this.chaserIntroT > 0) this.chaserIntroT -= dt;
+    if (this.edgeBump !== 0 || this.edgeBumpV !== 0) {
+      this.edgeBump += this.edgeBumpV * dt;
+      this.edgeBumpV += (-this.edgeBump * 95 - this.edgeBumpV * 14) * dt;
+      if (Math.abs(this.edgeBump) < 0.005 && Math.abs(this.edgeBumpV) < 0.05) {
+        this.edgeBump = 0;
+        this.edgeBumpV = 0;
+      }
+    }
     if (this.streakT > 0) {
       this.streakT -= dt;
       if (this.streakT <= 0) this.streak = 0;
@@ -2801,7 +3488,11 @@ export class Game {
     // guard
     if (this.stumbleT > 0 || this.state === "dying") {
       this.guard.root.visible = true;
-      this.guardZ += (3.4 - this.guardZ) * (1 - Math.exp(-5 * dt));
+      this.guardZ += (3.1 - this.guardZ) * (1 - Math.exp(-5.5 * dt));
+    } else if (this.chaserIntroT > 0) {
+      this.guard.root.visible = true;
+      const tgt = this.chaserIntroT > 1.1 ? 4.4 : 11;
+      this.guardZ += (tgt - this.guardZ) * (1 - Math.exp(-3.5 * dt));
     } else if (this.guard.root.visible) {
       this.guardZ += (18 - this.guardZ) * (1 - Math.exp(-2.5 * dt));
       if (this.guardZ > 14) this.guard.root.visible = false;
@@ -2852,11 +3543,6 @@ export class Game {
     if (this.tut) this.tutUpdate(dt);
     audio.intensity = clamp((speed - 11) / 22, 0, 1);
     audio.setWind(clamp(speed / MAX_SPEED, 0, 1), true);
-    {
-      const tl: { x: number; z: number; v: number; len: number }[] = [];
-      for (const o of this.obstacles) if (o.kind === "train" && o.extra > 0 && o.z - o.len / 2 < 40 && o.z + o.len / 2 > -200) tl.push({ x: laneX(o.lane), z: o.z, v: speed + o.extra, len: o.len });
-      audio.trains(tl);
-    }
 
     this.emitHud(false, dt);
   }
@@ -3071,6 +3757,70 @@ export class Game {
           this.toast({ text: BIOMES[o.label].name, sub: "NEW ZONE", color: "#ffd23b", big: true });
           audio.zone();
         }
+      } else if (o.kind === "saw") {
+        const blade = this.part(o, "blade");
+        if (blade) blade.rotation.x += dt * 18;
+        const cart = this.part(o, "cart");
+        if (o.data === 2 && cart) {
+          const sx = Math.sin((this.time + o.phase) * 1.9);
+          o.lane = 1 + sx;
+          cart.position.x = sx * LANE_W;
+        }
+        const bc = this.part(o, "beacon");
+        if (bc) bc.visible = Math.floor(this.time * 12) % 2 === 0;
+        if (o.z > -55 && o.z < 10 && Math.random() < 0.45) {
+          this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 0.6, 0.2, o.z, (Math.random() - 0.5) * 3, 1.5 + Math.random() * 2.5, 1.5, 0.35, 2.6, 1.4, 0.3, 8);
+        }
+      } else if (o.kind === "bomb") {
+        const st = this.part(o, "strobe");
+        const ring = this.part(o, "ring") as THREE.Mesh | undefined;
+        const fast = o.z > -45 ? 18 : 6;
+        if (st) st.visible = Math.floor((this.time + o.phase) * fast) % 2 === 0;
+        if (ring) {
+          const sc = 0.9 + 0.2 * Math.sin((this.time + o.phase) * 10);
+          ring.scale.set(sc, sc, 1);
+        }
+      } else if (o.kind === "drone") {
+        const rotors = this.part(o, "rotors");
+        if (rotors) {
+          for (const c of rotors.children) c.rotation.y += dt * 28;
+        }
+        const body = this.part(o, "body");
+        if (body) {
+          const baseY = (o.mesh.userData.baseY as number) ?? (o.data === 1 ? 1.58 : 0.62);
+          body.position.y = baseY + Math.sin(this.time * 5 + o.phase) * 0.1;
+          body.rotation.z = Math.sin(this.time * 2.5 + o.phase) * 0.08;
+        }
+      } else if (o.kind === "press") {
+        const t = (this.time + o.phase) % 2.6;
+        let hy = 2.35;
+        if (t < 1.1) hy = 0.08;
+        else if (t < 1.45) hy = 0.08 + ((t - 1.1) / 0.35) * 2.27;
+        else if (t < 2.35) hy = 2.35;
+        else {
+          const k = (t - 2.35) / 0.25;
+          hy = 2.35 - k * k * 2.27;
+        }
+        o.topH = hy;
+        const hammer = this.part(o, "hammer");
+        if (hammer) hammer.position.y = hy;
+        const lamp = this.part(o, "lamp");
+        if (lamp) lamp.visible = t > 2.0 || t < 1.1 ? Math.floor(this.time * 16) % 2 === 0 : true;
+        if (t < 0.06 && !o.warned && o.z > -70 && o.z < 12) {
+          o.warned = true;
+          audio.thud();
+          for (let i = 0; i < 8; i++) this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.4, 0.2, o.z, (Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 2, 0.4, 2.4, 1.5, 0.3, 6);
+        } else if (t > 1.2) o.warned = false;
+      } else if (o.kind === "arc") {
+        const arc = this.part(o, "arc");
+        if (arc) {
+          arc.visible = Math.sin(this.time * 42 + o.phase) > -0.7;
+          arc.scale.y = 0.85 + Math.sin(this.time * 55 + o.phase) * 0.3;
+        }
+        if (o.z > -50 && o.z < 10 && Math.random() < 0.3) {
+          const ay = o.data === 1 ? 1.55 : 0.55;
+          this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2, ay, o.z, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, 0, 0.25, 0.6, 2.4, 3.2, 0);
+        }
       }
       if (o.kind === "train" && o.data === 31 && o.sw && this.state === "playing") {
         const sw = o.sw;
@@ -3169,13 +3919,22 @@ export class Game {
         if (dr.state === 1) {
           dr.vy -= 46 * dt;
           dr.y += dr.vy * dt;
+          if ((o.data === 41 || o.data === 40) && o.z > -120 && Math.random() < 0.7) {
+            const c = o.data === 40 ? [1.6, 0.6, 2.6] : [2.6, 1.2, 0.3];
+            this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 1.4, dr.y + 1.2, o.z, (Math.random() - 0.5) * 2, 2 + Math.random() * 4, (Math.random() - 0.5) * 2, 0.45, c[0], c[1], c[2], -2);
+          }
           if (dr.y <= 0) {
             dr.y = 0;
             dr.state = 2;
-            if (o.z > -80) {
-              audio.thud();
-              for (let i = 0; i < 10; i++) this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2, 0.2, o.z + (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 2, 0.8, 0.5, 0.45, 0.4, 1);
-              if (o.z > -40) this.shake = Math.max(this.shake, 0.5);
+            if (o.z > -90) {
+              if (o.data === 43) audio.smash("metal");
+              else audio.thud();
+              for (let i = 0; i < 16; i++) this.dust.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2.4, 0.2, o.z + (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 4, 1.5 + Math.random() * 2.5, (Math.random() - 0.5) * 3, 0.85, 0.55, 0.45, 0.4, 1);
+              if (o.data === 41 || o.data === 40 || o.data === 43) {
+                const c = o.data === 40 ? [1.6, 0.6, 2.6] : [2.6, 1.3, 0.3];
+                for (let i = 0; i < 18; i++) this.sparks.spawn(laneX(o.lane) + (Math.random() - 0.5) * 2, 0.35, o.z + (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 6, 2 + Math.random() * 5, (Math.random() - 0.5) * 5, 0.6, c[0], c[1], c[2], 8);
+              }
+              if (o.z > -48) this.shake = Math.max(this.shake, 0.65);
             }
           }
         }
@@ -3232,13 +3991,13 @@ export class Game {
         const hgt = TRAIN_TOP * t;
         const rampTol = (this.speed * dt * TRAIN_TOP) / o.len;
         if (p.y >= hgt - tol - rampTol) ground = Math.max(ground, hgt);
-        else if (inHz) this.hit(o, "side");
+        else if (inHz && !o.hit) this.hit(o, "side");
       } else if (o.kind === "train" || o.kind === "block") {
         if (o.drop && o.drop.state < 2) continue;
         if (p.y >= o.topH - tol) {
           ground = Math.max(ground, o.topH);
           if (o.kind === "train") this.onRoof = true;
-        } else if (inHz) {
+        } else if (inHz && !o.hit) {
           const depth = zMax + hz;
           this.hit(o, depth < (o.moving ? 2.4 : 1.0) ? "front" : "side");
         }
@@ -3247,7 +4006,14 @@ export class Game {
       } else if (o.kind === "over") {
         if (!o.hit && p.y + ph > 1.12 && p.y < 2.9) this.hit(o, "front");
       } else if (o.kind === "pit") {
-        if (o.data !== 36 && p.y < 0.3 && this.power.hover <= 0 && this.inv <= 0) this.crash(true);
+        if (o.data !== 36 && p.y < 0.3 && this.power.hover <= 0) {
+          if (this.inv > 0) {
+            p.y = 0.35;
+            p.vy = 11.5;
+            p.grounded = false;
+            audio.jump(false);
+          } else this.crash(true);
+        }
       } else if (o.kind === "laser") {
         const t = (this.time + o.phase) % 2.6;
         if (t < 1.7 && !o.hit) {
@@ -3261,6 +4027,39 @@ export class Game {
         if (o.data === 1 && !o.hit && p.y < 0.9) {
           o.hit = true;
           this.hit(o, "front");
+        }
+      } else if (o.kind === "saw") {
+        if (!o.hit && p.y < 1.25) {
+          o.hit = true;
+          this.dangerHit(o, "saw");
+        }
+      } else if (o.kind === "bomb") {
+        if (!o.hit && p.y < 1.15) {
+          o.hit = true;
+          this.dangerHit(o, "bomb");
+        }
+      } else if (o.kind === "drone") {
+        if (!o.hit) {
+          const high = o.data === 1;
+          if (high ? p.y + ph > 1.15 && p.y < 2.25 : p.y < 1.05) {
+            o.hit = true;
+            audio.zap();
+            this.hit(o, "front");
+          }
+        }
+      } else if (o.kind === "press") {
+        if (!o.hit && o.topH < 1.55 && p.y < o.topH + 0.88) {
+          o.hit = true;
+          this.dangerHit(o, "press");
+        }
+      } else if (o.kind === "arc") {
+        if (!o.hit) {
+          const high = o.data === 1;
+          if (high ? p.y + ph > 1.15 && p.y < 2.15 : p.y < 0.98) {
+            o.hit = true;
+            audio.zap();
+            this.hit(o, "front");
+          }
         }
       }
     }
@@ -3297,9 +4096,9 @@ export class Game {
     }
     if (used) {
       this.inv = 1.6;
-      this.shake = 1;
+      this.addShake(1);
       audio.shieldBreak();
-      navigator.vibrate?.(40);
+      this.vibrate(40);
       for (let i = 0; i < 36; i++) {
         const a = Math.random() * Math.PI * 2;
         this.sparks.spawn(p.x, p.y + 0.9, 0, Math.cos(a) * (2 + Math.random() * 5), 1 + Math.random() * 5, Math.sin(a) * 4, 0.7, 0.5, 1.9, 2.5, 6);
@@ -3308,11 +4107,44 @@ export class Game {
     return used;
   }
 
+  private dangerHit(o: Obstacle, kind: "saw" | "bomb" | "press") {
+    if (this.inv > 0 || this.state !== "playing" || this.tut) return;
+    if (this.absorb()) {
+      o.hit = true;
+      return;
+    }
+    this.flowBreak();
+    const p = this.player;
+    if (kind === "bomb") {
+      audio.explode();
+      for (let i = 0; i < 42; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.sparks.spawn(p.x, p.y + 0.8, 0, Math.cos(a) * (3 + Math.random() * 6), 2 + Math.random() * 7, Math.sin(a) * 5, 0.75, 2.8, 1.1, 0.2, 10);
+      }
+      for (let i = 0; i < 16; i++) {
+        this.dust.spawn(p.x + (Math.random() - 0.5), p.y + 0.5, 0, (Math.random() - 0.5) * 4, 2 + Math.random() * 4, (Math.random() - 0.5) * 3, 0.9, 0.25, 0.22, 0.2, -1);
+      }
+    } else {
+      audio.smash("metal");
+      for (let i = 0; i < 28; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.sparks.spawn(p.x, p.y + 0.8, 0, Math.cos(a) * (3 + Math.random() * 5), 2 + Math.random() * 5, Math.sin(a) * 4, 0.65, 2.8, 1.5, 0.3, 12);
+      }
+    }
+    if (this.stumbleT > 0) this.catchRunner();
+    else this.crash(false);
+  }
+
   private hit(o: Obstacle, type: "front" | "side") {
     if (this.inv > 0 || this.state !== "playing" || this.tut) return;
     if (this.absorb()) {
-      if (type === "side") o.hit = true;
       o.hit = true;
+      if (type === "front" && (o.kind === "train" || (o.kind === "block" && o.topH < 8)) && this.skyMode === 0 && this.power.jet <= 0) {
+        // pop runner up onto the train/container roof instead of clipping through its cab
+        this.player.y = Math.max(this.player.y, o.topH + 0.08);
+        this.player.vy = Math.max(this.player.vy, 3);
+        this.player.grounded = false;
+      }
       return;
     }
     this.flowBreak();
@@ -3321,22 +4153,23 @@ export class Game {
       return;
     }
     if (this.stumbleT > 0) {
-      this.crash(false);
+      this.catchRunner();
       return;
     }
-    this.stumbleT = 3.4;
+    this.stumbleT = 4.6;
     this.stumbleAnim = 0.6;
     this.slowT = 0.45;
     this.inv = 0.7;
+    this.chaserIntroT = 0;
     this.shake = 1;
     if (type === "side") {
       if (this.player.prevLane !== this.player.lane) this.player.lane = this.player.prevLane;
       else this.player.lane = clamp(this.player.lane + (this.player.lane === 0 ? 1 : -1), 0, 2);
     } else o.hit = true;
     audio.stumble();
-    this.guardZ = 12;
+    this.guardZ = Math.min(this.guardZ, 9.5);
     this.guard.root.visible = true;
-    navigator.vibrate?.(60);
+    this.vibrate(60);
   }
 
   private crash(fall: boolean) {
@@ -3356,14 +4189,17 @@ export class Game {
       this.doRevive(2.6);
       this.flowBreak();
       this.toast({ text: "SECOND WIND!", sub: this.reviveLeft > 0 ? `${this.reviveLeft} more` : "Revive used", color: "#b06aff", big: true });
-      this.events.onFlash("#b06aff");
+      this.flashScreen("#b06aff");
       audio.powerup();
       return;
     }
     this.setState("dying");
     this.dyingT = 0;
     this.fallDeath = fall;
-    this.shake = 1.7;
+    this.caughtDeath = false;
+    this.edgeFallDir = 0;
+    this.deathReason = fall ? "fall" : "crash";
+    this.addShake(1.7);
     this.power.jet = 0;
     this.power.hover = 0;
     this.power.chute = 0;
@@ -3373,7 +4209,7 @@ export class Game {
     audio.stopMusic();
     audio.muffle(true);
     audio.setWind(0, false);
-    navigator.vibrate?.(220);
+    this.vibrate(220);
     const p = this.player;
     if (fall) this.player.vy = -2;
     for (let i = 0; i < 46; i++) {
@@ -3382,29 +4218,35 @@ export class Game {
     }
   }
 
-  private enterRift() {
+  private enterRift(forcedDim?: string) {
     this.stats.rift++;
+    const dim = forcedDim && BIOMES[forcedDim] ? forcedDim : RIFT_DIMS[(this.stats.rift - 1) % RIFT_DIMS.length];
+    const b = BIOMES[dim];
     const t = POWER_TIME.rift * this.mods.rift;
     this.power.rift = t;
     this.powerMax.rift = t;
     this.riftCoins = 0;
     audio.portal();
-    this.warp("rift", "#c9a0ff");
-    this.toast({ text: "THE RIFT", sub: "Low gravity · coins x2", color: "#b06aff", big: true });
+    const flash = dim === "cyber" ? "#88fff2" : dim === "astral" ? "#ffd88a" : "#c9a0ff";
+    const col = dim === "cyber" ? "#22ffd0" : dim === "astral" ? "#ffd23b" : "#b06aff";
+    this.warp(dim, flash);
+    this.toast({ text: b.name, sub: "Open void edges · Low gravity · Coins x2", color: col, big: true });
     for (let i = 0; i < 40; i++) {
       const a = Math.random() * Math.PI * 2;
       this.sparks.spawn(this.player.x, this.player.y + 1, 0, Math.cos(a) * 5, Math.sin(a) * 5 + 1, (Math.random() - 0.5) * 3, 1, 1.6, 0.6, 2.4, 0);
     }
   }
 
-  private enterDrill() {
+  private enterDrill(forcedDim?: string) {
     this.stats.drill++;
+    const dim = forcedDim && BIOMES[forcedDim] ? forcedDim : UNDER_DIMS[(this.stats.drill - 1) % UNDER_DIMS.length];
+    const b = BIOMES[dim];
     const t = POWER_TIME.drill * this.mods.drill;
     this.power.drill = t;
     this.powerMax.drill = t;
     audio.drill();
-    this.warp("mine", "#1a0f08");
-    this.toast({ text: "UNDERGROUND!", sub: "Dig for gold", color: "#ffb52b", big: true });
+    this.warp(dim, dim === "icecave" ? "#88d8ff" : "#1a0f08");
+    this.toast({ text: b.name, sub: dim === "icecave" ? "Frozen subterranean cavern" : "Dig for gold", color: dim === "icecave" ? "#35e0ff" : "#ffb52b", big: true });
     this.shake = 1.4;
     const p = this.player;
     for (let i = 0; i < 50; i++) this.sparks.spawn(p.x + (Math.random() - 0.5) * 2, 0.2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 6, 2 + Math.random() * 6, (Math.random() - 0.5) * 6, 1, 1.4, 0.9, 0.5, 14);
@@ -3424,29 +4266,39 @@ export class Game {
     this.inv = 1.5;
     this.layDiveCoins(0.3, DIVE_AHEAD);
     audio.dive();
-    this.events.onFlash("#bfe6ff");
-    this.shake = Math.max(this.shake, 0.6);
+    this.flashScreen("#bfe6ff");
+    this.addShake(0.6);
     this.toast({ text: "SKY FLIGHT!", sub: "Soar the sky lanes · grab power-ups up there", color: "#7fd8ff", big: true });
   }
 
   private updateDying(dt: number) {
     this.dyingT += dt;
-    this.speed *= Math.exp(-5 * dt);
+    this.speed *= Math.exp(-(this.caughtDeath ? 9 : this.edgeFallDir ? 3.2 : 5) * dt);
     const dz = this.speed * dt;
     this.scroll(dz, dt);
-    this.guardZ += (2.2 - this.guardZ) * (1 - Math.exp(-4 * dt));
+    const targetGz = this.caughtDeath ? 0.72 : 2.2;
+    this.guardZ += (targetGz - this.guardZ) * (1 - Math.exp(-(this.caughtDeath ? 9 : 4) * dt));
     this.updateCoins(dt, dz, 0.2, true);
     this.updatePickups(dt, dz);
     this.updateObstacleLogic(dt);
     const p = this.player;
-    if (this.fallDeath) {
+    if (this.edgeFallDir !== 0) {
+      p.x += this.edgeFallVx * dt;
+      this.edgeFallVx *= Math.exp(-1.5 * dt);
+      p.vy -= 30 * dt;
+      p.y += p.vy * dt;
+      if (Math.random() < 0.75) {
+        this.sparks.spawn(p.x, p.y + 0.7, 0, (Math.random() - 0.5) * 2, 2 + Math.random() * 3, (Math.random() - 0.5) * 2, 0.55, 1.4, 0.6, 2.4, 0);
+      }
+    } else if (this.fallDeath) {
       p.vy -= 36 * dt;
       p.y += p.vy * dt;
     } else if (p.y > 0) {
       p.vy -= 36 * dt;
       p.y = Math.max(0, p.y + p.vy * dt);
     }
-    if (this.dyingT > 1.15) {
+    const endT = this.caughtDeath ? 1.6 : this.edgeFallDir !== 0 ? 1.45 : 1.15;
+    if (this.dyingT > endT) {
       const r = this.buildResult();
       if (r.newBest) this.best = r.score;
       // clear the foreground so the result view isn't blocked by hazards
@@ -3495,7 +4347,7 @@ export class Game {
       dm.updateMatrix();
       this.coinMesh.setMatrixAt(i, dm.matrix);
     }
-    this.coinMesh.instanceMatrix.needsUpdate = true;
+    this.coinsDirty = true;
   }
 
   private collectCoin(c: Coin) {
@@ -3506,7 +4358,14 @@ export class Game {
     if (c.sky) v *= 1.5 * this.mods.sky;
     this.coinsF += v;
     if (this.power.rift > 0) this.riftCoins += v;
-    if (c.sky) this.stats.rings += 0.125;
+    if (c.ringId > 0 && !this.ringScored.has(c.ringId)) {
+      const n = (this.ringCounts.get(c.ringId) ?? 0) + 1;
+      this.ringCounts.set(c.ringId, n);
+      if (n >= 3) {
+        this.ringScored.add(c.ringId);
+        this.stats.rings++;
+      }
+    }
     this.streak++;
     this.streakT = 0.7;
     this.flowAdd(0.011);
@@ -3526,7 +4385,7 @@ export class Game {
       if (ring) ring.rotation.set(this.time * 1.5, this.time * 2.1, 0);
       if (ring2) ring2.rotation.set(this.time * 1.1, this.time * 1.3 + 1, 0);
       if (pk.z > 18 || pk.z < -245) {
-        this.disposePickup(pk.mesh);
+        this.releasePickup(pk);
         this.pickups.splice(i, 1);
         continue;
       }
@@ -3536,17 +4395,30 @@ export class Game {
           const a = Math.random() * Math.PI * 2;
           this.sparks.spawn(pk.mesh.position.x, pk.mesh.position.y, pk.z, Math.cos(a) * 3, Math.random() * 3 + 1, Math.sin(a) * 3, 0.7, 1.8, 1.8, 1.8, 2);
         }
-        this.disposePickup(pk.mesh);
+        this.releasePickup(pk);
         this.pickups.splice(i, 1);
       }
     }
     void dt;
   }
 
+  private acquirePickup(kind: PickupKind): THREE.Group {
+    const arr = this.pickupPool.get(kind);
+    return arr && arr.length ? arr.pop()! : this.props.makePickup(kind);
+  }
+
+  private releasePickup(pk: Pickup) {
+    this.scene.remove(pk.mesh);
+    let arr = this.pickupPool.get(pk.kind);
+    if (!arr) this.pickupPool.set(pk.kind, (arr = []));
+    if (arr.length < 12) arr.push(pk.mesh);
+    else this.disposePickup(pk.mesh);
+  }
+
   private disposePickup(mesh: THREE.Object3D) {
     mesh.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
+      if (m.geometry && !m.geometry.userData?.shared) m.geometry.dispose();
       const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
       for (const mm of mats) (mm as THREE.Material).dispose();
     });
@@ -3599,7 +4471,7 @@ export class Game {
         break;
       case "hover":
         audio.powerup();
-        if (this.power.hover <= 0) this.startHover();
+        this.startHover(this.power.hover > 0);
         this.stats.power++;
         break;
       case "chute": {
@@ -3643,7 +4515,7 @@ export class Game {
         break;
       }
     }
-    this.shake = Math.max(this.shake, 0.3);
+    this.addShake(0.3);
   }
 
   private emitHud(force: boolean, dt = 0) {
@@ -3673,7 +4545,8 @@ export class Game {
       speedNorm: clamp(this.speed / MAX_SPEED, 0, 1),
       flow: this.flowLvl,
       flowFill: this.flowFill,
-      shield: this.shield + this.hoverHits,
+      shield: this.shield,
+      hoverHits: this.hoverHits,
       zone: BIOMES[this.forced ?? this.zoneId]?.name ?? "",
       zoneId: this.forced ?? this.zoneId,
       todLabel: key === 0 ? "SUNSET" : key === 1 ? "NIGHT" : "DAY",
@@ -3681,6 +4554,7 @@ export class Game {
       alt: Math.max(0, Math.round(this.player.y)),
       inTunnel: this.inTunnel,
       sky: this.skyCharges,
+      edgeFall: !!BIOMES[this.forced ?? this.zoneId]?.edgeFall,
     });
   }
 
@@ -3700,13 +4574,20 @@ export class Game {
       this.lightningT -= dt;
       if (this.lightningT <= 0) {
         this.lightningT = 3 + Math.random() * 6;
-        this.events.onFlash("#c0d8ff");
-        this.shake = Math.max(this.shake, 0.25);
+        this.flashScreen("#c0d8ff");
+        this.addShake(0.25);
       }
     }
     const w = this.weather;
     const p = this.player;
-    const rate = k === "rain" ? 420 : k === "snow" ? 150 : k === "dust" ? 90 : k === "motes" ? 40 : k === "leaves" ? 70 : k === "storm" ? 520 : 55;
+    const rate =
+      k === "rain" ? 420
+      : k === "snow" ? 150
+      : k === "dust" ? 90
+      : k === "motes" || k === "matrix" || k === "stardust" ? 50
+      : k === "leaves" || k === "petals" ? 85
+      : k === "storm" ? 520
+      : 55;
     this.weatherAcc += rate * dt;
     while (this.weatherAcc >= 1) {
       this.weatherAcc -= 1;
@@ -3717,6 +4598,9 @@ export class Game {
       else if (k === "dust") w.spawn(p.x - 14, 0.3 + Math.random() * 4, z, 6 + Math.random() * 3, 0.2, 0, 2.4, 0.55, 0.4, 0.25, 0);
       else if (k === "motes") w.spawn(x, 0.5 + Math.random() * 6, z, (Math.random() - 0.5) * 0.6, 0.3 + Math.random() * 0.4, (Math.random() - 0.5) * 0.6, 3.2, 0.7, 1.6, 0.9, 0);
       else if (k === "leaves") w.spawn(x, 5 + Math.random() * 7, z, (Math.random() - 0.5) * 2.5, -1.5 - Math.random() * 1.5, (Math.random() - 0.5) * 1.2, 5, 0.9, 0.5, 0.15, 0);
+      else if (k === "petals") w.spawn(x, 5 + Math.random() * 7, z, (Math.random() - 0.5) * 2.4, -1.2 - Math.random() * 1.2, (Math.random() - 0.5) * 1.1, 4.8, 1.3, 0.72, 0.92, 0);
+      else if (k === "matrix") w.spawn(x, 1 + Math.random() * 8, z, 0, -2.2 - Math.random() * 1.8, 0, 2.2, 0.2, 2.0, 1.5, 0);
+      else if (k === "stardust") w.spawn(x, 0.8 + Math.random() * 7, z, (Math.random() - 0.5) * 0.5, 0.25 + Math.random() * 0.4, (Math.random() - 0.5) * 0.5, 3.4, 1.9, 1.5, 0.6, 0);
       else if (k === "storm") w.spawn(x, 9 + Math.random() * 9, z, -2 - Math.random() * 2, -28 - Math.random() * 8, 0, 0.45, 0.3, 0.4, 0.7, 0);
       else w.spawn(x, 0.3 + Math.random() * 3, z, (Math.random() - 0.5) * 0.6, 0.8 + Math.random(), 0, 2.4, 2.2, 1.0, 0.3, 0);
     }
@@ -3733,8 +4617,8 @@ export class Game {
     }
     const t = this.tod;
     sampleTOD(this.todCycle, t);
-    // refresh the reflection map when the day phase rolls over (three rebuilds per full cycle)
-    const ph = Math.floor(this.todCycle + 0.5);
+    // refresh the reflection map when the day phase rolls over (cached across 3 normalized phases)
+    const ph = ((Math.floor(this.todCycle + 0.5) % 3) + 3) % 3;
     if (ph !== this.envPhase) {
       this.envPhase = ph;
       this.buildEnvironmentMap(ph);
@@ -3758,7 +4642,7 @@ export class Game {
       bio.hor.lerp(tint(sk.hor, !!sk.keepNight), k);
       bio.k += (sk.k - bio.k) * k;
     } else bio.k += (0 - bio.k) * k;
-    bio.fog.lerp(tint(b.fog, b.id === "neon" || b.id === "mine" || b.id === "rift"), k);
+    bio.fog.lerp(tint(b.fog, !!b.keepFogColor), k);
     bio.fogK += (b.fogK - bio.fogK) * k;
     bio.dark += (clamp(b.dark + this.tunnelK * 0.78, 0, 0.92) - bio.dark) * k;
     const tgtTun = this.inTunnel && (this.state === "playing" || this.state === "dying" || this.state === "paused") ? 1 : 0;
@@ -3774,7 +4658,7 @@ export class Game {
     this.sunDir.set(-0.55 * s, e, -0.83 * s).normalize();
     (this.sky.mat.uniforms.uSunDir.value as THREE.Vector3).copy(this.sunDir);
     this.sky.mat.uniforms.uTime.value = this.time;
-    this.sun.position.copy(this.sunDir).multiplyScalar(90).add(new THREE.Vector3(0, 0, -20));
+    this.sun.position.copy(this.sunDir).multiplyScalar(90).add(this._sunOff);
 
     const fog = this.scene.fog as THREE.Fog;
     fog.color.copy(t.hor).lerp(bio.fog, bio.fogK);
@@ -3801,7 +4685,7 @@ export class Game {
     let prog = 0;
     const menu = this.state === "menu" || this.state === "over";
     const playing = this.state === "playing" || this.state === "paused";
-    const hover = this.power.hover > 0 && playing;
+    const hover = this.power.hover > 0 && playing && this.skyMode === 0 && this.power.jet <= 0;
     if (this.state === "menu") mode = "showcase";
     if (this.state === "rewind") mode = "run";
     const rwMenu = this.state === "rewind" && this.rewindNext?.kind === "menu" && this.rewindT / REWIND_T > 0.55;
@@ -3811,8 +4695,13 @@ export class Game {
     if (this.airT > 0) this.flipT = Math.min(1, this.flipT + dt / 0.62);
     else this.flipT = 0;
     if (this.state === "dying") {
-      mode = "fall";
-      prog = Math.min(1, this.dyingT / 0.35);
+      if (this.caughtDeath) {
+        mode = "caught";
+        prog = clamp(this.dyingT / 0.85, 0, 1);
+      } else {
+        mode = "fall";
+        prog = Math.min(1, this.dyingT / (this.edgeFallDir !== 0 ? 0.65 : 0.35));
+      }
     } else if (playing) {
       if (this.stumbleAnim > 0) mode = "stumble";
       else if (this.skyMode === 1) mode = "dive";
@@ -3858,13 +4747,15 @@ export class Game {
     } else p.yaw += (targetYaw - p.yaw) * (1 - Math.exp(-(rwMenu ? 6 : 14) * dt));
     const lift = hover ? 0.22 + Math.sin(this.time * 5.2) * 0.02 : 0;
     const base = 0.4 * this.stageK;
-    r.root.position.set(p.x, p.y + lift + base, 0);
+    r.root.position.set(p.x + this.edgeBump, p.y + lift + base, 0);
     r.root.rotation.y = p.yaw;
-    if (this.state === "dying") r.pivot.position.y = 0.7 - Math.min(1, this.dyingT / 0.3) * 0.5;
-    else r.pivot.position.y = 0.7;
+    r.root.rotation.z = this.state === "dying" && this.edgeFallDir !== 0 ? -this.edgeFallDir * clamp(this.dyingT * 2.4, 0, 1.35) : 0;
+    if (this.state === "dying") {
+      r.pivot.position.y = this.caughtDeath ? 0.7 : 0.7 - Math.min(1, this.dyingT / 0.3) * 0.5;
+    } else r.pivot.position.y = 0.7;
 
-    // invulnerability blink
-    const blink = this.inv > 0 && this.state === "playing" && this.power.jet <= 0 && this.skyMode === 0 && this.power.hover <= 0 && Math.floor(this.time * 18) % 2 === 0;
+    // invulnerability blink (disabled under debug god-mode so the runner never disappears mid-preview)
+    const blink = this.inv > 0 && !this.god && this.state === "playing" && this.power.jet <= 0 && this.skyMode === 0 && this.power.hover <= 0 && Math.floor(this.time * 18) % 2 === 0;
     const fps = this.view === "fps" && this.state === "playing";
     r.root.visible = !blink && !fps;
 
@@ -3883,9 +4774,22 @@ export class Game {
     if (menu) this.guard.root.visible = false;
     if (this.guard.root.visible) {
       const g = this.guard;
-      poseRunner(g, { mode: "run", t: this.time, phase: p.phase * 1.08 + 1, prog: 0, tilt: 0, vy: 0 });
-      g.root.position.set(p.x * 0.85, 0, this.guardZ);
-      g.root.rotation.y = 0;
+      if (this.state === "dying" && this.caughtDeath) {
+        const gMode: PoseMode = this.dyingT < 0.18 ? "chase" : "catch";
+        const gProg = clamp((this.dyingT - 0.18) / 0.8, 0, 1);
+        poseRunner(g, { mode: gMode, t: this.time, phase: p.phase * 1.12 + 1, prog: gProg, tilt: 0, vy: 0, speed: this.speed });
+        g.root.position.set(p.x + this.edgeBump * 0.5, 0, this.guardZ);
+        g.root.rotation.y = 0;
+      } else if (this.state === "dying" && this.edgeFallDir !== 0) {
+        poseRunner(g, { mode: "idle", t: this.time, phase: p.phase, prog: clamp(this.dyingT * 2, 0, 1), tilt: 0, vy: 0, speed: 0 });
+        g.root.position.set(clamp(p.x * 0.85, -3.2, 3.2), 0, Math.max(this.guardZ, 0.9));
+        g.root.rotation.y = this.edgeFallDir * 0.55;
+      } else {
+        const chasing = this.stumbleT > 0 || this.chaserIntroT > 0;
+        poseRunner(g, { mode: chasing ? "chase" : "run", t: this.time, phase: p.phase * 1.12 + 1, prog: 0, tilt: chasing ? p.tilt * 0.4 : 0, vy: 0, speed: this.speed });
+        g.root.position.set(p.x * 0.88, 0, this.guardZ);
+        g.root.rotation.y = 0;
+      }
     }
   }
 
@@ -3937,6 +4841,17 @@ export class Game {
         tp.set(p.x * 0.4, p.y + 4.2, dist * 0.8);
         tl.set(p.x * 0.4, p.y - 6, -20);
         k = 4;
+      } else if (this.state === "dying" && this.caughtDeath) {
+        // dramatic 3/4 side-rear camera showing both the Warden catching and the runner caught
+        const sx = p.x > 0 ? -3.2 : 3.2;
+        tp.set(p.x + sx, Math.max(p.y + 1.85, 1.85), 4.4);
+        tl.set(p.x * 0.85, Math.max(p.y + 1.05, 1.05), 0.35);
+        k = 5.5;
+      } else if (this.state === "dying" && this.edgeFallDir !== 0) {
+        // cinematic edge look-down over the Rift glass deck into the abyss
+        tp.set(p.x * 0.6 + this.edgeFallDir * 2.5, Math.max(p.y + 5.2, 3.8), 6.2);
+        tl.set(p.x, p.y + 0.5, -1.5);
+        k = 5.0;
       }
       const cap = this.inTunnel ? 7.2 : biome?.camMax;
       if (cap && this.skyMode === 0) tp.y = Math.min(tp.y, cap);
@@ -3949,7 +4864,7 @@ export class Game {
       this.camLook.set(0, 1, 0);
     }
 
-    const sh = this.shake;
+    const sh = this.reducedMotion ? 0 : this.shake;
     const ox = (Math.sin(this.time * 61) * 0.6 + Math.sin(this.time * 37 + 1) * 0.4) * sh * 0.11;
     const oy = (Math.sin(this.time * 47 + 2) * 0.6 + Math.sin(this.time * 29) * 0.4) * sh * 0.09;
     this.shake = Math.max(0, this.shake - dt * 3.2);
@@ -3963,12 +4878,12 @@ export class Game {
       this.eyeH += (wantEye - this.eyeH) * (1 - Math.exp(-16 * dt));
       const bob = p.grounded && this.power.hover <= 0 ? Math.sin(p.phase * 2) * 0.045 * clamp(this.speed / 25, 0, 1) : 0;
       const eyeY = p.y + this.eyeH + bob + (this.power.hover > 0 ? 0.22 : 0);
-      const pos = new THREE.Vector3(p.x + ox * 0.5, eyeY + oy * 0.5, -0.05);
+      const pos = this._fpsPos.set(p.x + ox * 0.5, eyeY + oy * 0.5, -0.05);
       let pitch = 0;
       if (this.skyMode === 1) pitch = -14;
       else if (this.power.jet > 0) pitch = -2.5;
       else if (this.power.chute > 0) pitch = -1.5;
-      const look = new THREE.Vector3(p.x * 0.8 - p.tilt * 2.2, eyeY - 0.08 + pitch, -16);
+      const look = this._fpsLook.set(p.x * 0.8 - p.tilt * 2.2, eyeY - 0.08 + pitch, -16);
       this.camPos.copy(pos);
       this.camLook.copy(look);
       this.camera.position.copy(pos);
@@ -4052,14 +4967,40 @@ export class Game {
         case "paused":
           break;
       }
+      if (this.state === "playing") {
+        let count = 0;
+        for (const o of this.obstacles) {
+          if (o.kind === "train" && o.extra > 0 && o.z - o.len / 2 < 40 && o.z + o.len / 2 > -200) {
+            let entry = this.trainAudioList[count];
+            if (!entry) entry = this.trainAudioList[count] = { x: 0, z: 0, v: 0, len: 0 };
+            entry.x = laneX(o.lane);
+            entry.z = o.z;
+            entry.v = this.speed + o.extra;
+            entry.len = o.len;
+            count++;
+          }
+        }
+        this.trainAudioList.length = count;
+        audio.trains(this.trainAudioList);
+      }
       this.updateTOD(dt);
       if (this.state !== "paused") {
         this.updateCharacters(dt);
         this.updateCamera(dt);
       }
+      if (this.coinsDirty) {
+        this.coinMesh.instanceMatrix.needsUpdate = true;
+        this.coinsDirty = false;
+      }
     } catch (e) {
-      if (!this.errored) console.error("update error", e);
-      this.errored = true;
+      if (!this.errored) {
+        console.error("update error", e);
+        this.errored = true;
+        if (this.state === "playing") {
+          this.pause();
+          this.toast({ text: "SIMULATION PAUSED", sub: "Recovered from an unexpected error", color: "#ff7a7a" });
+        }
+      }
     }
 
     const q = QUALITY[this.quality];
@@ -4077,27 +5018,32 @@ export class Game {
       }
     }
 
-    // adaptive resolution (never goes below native pixels, so the image stays razor sharp)
-    this.perfWarm += raw;
-    if (this.perfWarm > 2.5 && this.state !== "paused") {
-      this.perfAcc += raw;
-      this.perfFrames++;
-      if (this.perfAcc >= 1.0) {
-        const fps = this.perfFrames / this.perfAcc;
-        this.perfAcc = 0;
-        this.perfFrames = 0;
-        if (fps < 40 && this.dprScale > 0.5) {
-          this.dprScale = Math.max(0.5, this.dprScale - 0.15);
-          this.perfGood = 0;
-          this.applyPixelRatio();
-        } else if (fps > 56) {
-          this.perfGood++;
-          if (this.perfGood >= 5 && this.dprScale < 1) {
-            this.dprScale = Math.min(1, this.dprScale + 0.1);
+    // adaptive resolution (ignore alt-tab / sleep frame spikes > 0.25s so quality doesn't spuriously drop)
+    if (raw > 0.25) {
+      this.perfAcc = 0;
+      this.perfFrames = 0;
+    } else {
+      this.perfWarm += raw;
+      if (this.perfWarm > 2.5 && this.state !== "paused") {
+        this.perfAcc += raw;
+        this.perfFrames++;
+        if (this.perfAcc >= 1.0) {
+          const fps = this.perfFrames / this.perfAcc;
+          this.perfAcc = 0;
+          this.perfFrames = 0;
+          if (fps < 40 && this.dprScale > 0.5) {
+            this.dprScale = Math.max(0.5, this.dprScale - 0.15);
             this.perfGood = 0;
             this.applyPixelRatio();
-          }
-        } else this.perfGood = 0;
+          } else if (fps > 56) {
+            this.perfGood++;
+            if (this.perfGood >= 5 && this.dprScale < 1) {
+              this.dprScale = Math.min(1, this.dprScale + 0.1);
+              this.perfGood = 0;
+              this.applyPixelRatio();
+            }
+          } else this.perfGood = 0;
+        }
       }
     }
   };
@@ -4112,10 +5058,40 @@ export class Game {
         this.distance += arg as number;
         break;
       case "portal":
-        this.enterRift();
+        this.enterRift(typeof arg === "string" ? arg : undefined);
+        break;
+      case "drill":
+        this.enterDrill(typeof arg === "string" ? arg : undefined);
         break;
       case "state":
-        return { state: this.state, y: this.player.y, zone: this.zoneId, forced: this.forced, obstacles: this.obstacles.length, speed: this.speed, sky: this.skyMode, inTunnel: this.inTunnel, view: this.view, power: { ...this.power }, flow: this.flowLvl, dist: this.distance, tut: this.tut ? { step: this.tut.step, phase: this.tut.phase, wait: this.tut.wait, need: this.tut.need } : null, passed: this.passedCount, charges: this.skyCharges, lane: this.player.lane, py: this.player.y, grounded: this.player.grounded };
+        return {
+          state: this.state,
+          y: this.player.y,
+          zone: this.zoneId,
+          forced: this.forced,
+          obstacles: this.obstacles.length,
+          speed: this.speed,
+          sky: this.skyMode,
+          inTunnel: this.inTunnel,
+          view: this.view,
+          power: { ...this.power },
+          flow: this.flowLvl,
+          dist: this.distance,
+          tut: this.tut ? { step: this.tut.step, phase: this.tut.phase, wait: this.tut.wait, need: this.tut.need } : null,
+          passed: this.passedCount,
+          charges: this.skyCharges,
+          lane: this.player.lane,
+          px: this.player.x,
+          py: this.player.y,
+          grounded: this.player.grounded,
+          stumbleT: this.stumbleT,
+          guardZ: this.guardZ,
+          guardVisible: this.guard.root.visible,
+          caughtDeath: this.caughtDeath,
+          edgeFallDir: this.edgeFallDir,
+          deathReason: this.deathReason,
+          edgeFallBiome: !!BIOMES[this.forced ?? this.zoneId]?.edgeFall,
+        };
       case "inv":
         this.god = true;
         break;
@@ -4130,6 +5106,8 @@ export class Game {
       case "row": {
         for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
         for (const c of this.coins) c.alive = false;
+        this.laneHold = [0, 0, 0];
+        this.heldLane = [false, false, false];
         const z0 = -34;
         const b = this.biomeAt(z0);
         const fn: Record<string, () => number> = {
@@ -4159,6 +5137,13 @@ export class Game {
           rockslide: () => this.rowRockslide(z0, 0.5),
           geyser: () => this.rowGeyser(z0, 0.5),
           freightroll: () => this.rowFreightRoll(z0, 0.5),
+          station: () => this.rowStation(z0, 0.5),
+          meteor: () => this.rowMeteorShower(z0, 0.5),
+          saw: () => this.rowSaw(z0, 0.5),
+          bomb: () => this.rowBomb(z0, 0.5),
+          drone: () => this.rowDrone(z0, 0.5),
+          press: () => this.rowPress(z0, 0.5),
+          arc: () => this.rowArc(z0, 0.5),
         };
         fn[arg as string]?.();
         break;
@@ -4204,6 +5189,11 @@ export class Game {
     this.cleanup.forEach((f) => f());
     audio.stopMusic();
     this.clearDecorPool();
+    for (const arr of this.pickupPool.values()) for (const m of arr) this.disposePickup(m);
+    this.pickupPool.clear();
+    this.envCache.forEach((rt) => rt.dispose());
+    this.envCache.clear();
+    this.pmremGen?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

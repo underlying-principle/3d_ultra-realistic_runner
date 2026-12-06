@@ -289,3 +289,19 @@ body,
 .tut-dim {
   background: radial-gradient(ellipse at 50% 70%, rgba(0, 0, 0, 0) 30%, rgba(5, 8, 24, 0.45) 100%);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse,
+  .blink-red,
+  .danger-vignette,
+  .warp-flash,
+  .card-shine::after,
+  .ring-ping::before,
+  .rewind-lines,
+  .animate-ping {
+    animation: none !important;
+  }
+  .warp-flash {
+    opacity: 0.15 !important;
+  }
+}

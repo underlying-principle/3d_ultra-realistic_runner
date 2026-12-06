@@ -1,4 +1,4 @@
-import { newMissionSet, type MissionSlot } from "./meta";
+import { MISSION_TPLS, newMission, newMissionSet, type MissionSlot } from "./meta";
 // Playgama Bridge integration + persistent save data.
 // Everything is defensive: the game runs fine outside the Playgama portal.
 
@@ -36,9 +36,22 @@ export interface SaveData {
   view: "chase" | "fps" | "action";
   tod: "auto" | "day" | "sunset" | "night";
   totalDistance: number;
+  updatedAt?: number;
 }
 
 const KEY = "rail_runner_save_v1";
+
+function detectDefaultQuality(): "low" | "medium" {
+  try {
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches === true;
+    if (cores <= 4 || (mem !== undefined && mem <= 4) || (coarse && cores <= 6)) return "low";
+  } catch {
+    /* ignore */
+  }
+  return "medium";
+}
 
 export const defaultSave = (): SaveData => ({
   coins: 0,
@@ -47,7 +60,7 @@ export const defaultSave = (): SaveData => ({
   skin: 0,
   owned: [0],
   muted: false,
-  quality: "medium",
+  quality: detectDefaultQuality(),
   tutorialDone: false,
   totalCoinsCollected: 0,
   keys: 2,
@@ -66,23 +79,79 @@ export const defaultSave = (): SaveData => ({
   view: "chase",
   tod: "auto",
   totalDistance: 0,
+  updatedAt: 0,
 });
 
+function sanitizeSave(raw: Partial<SaveData>): SaveData {
+  const base = defaultSave();
+  const s: SaveData = { ...base, ...raw };
+  s.owned = Array.from(new Set([0, ...(Array.isArray(s.owned) ? s.owned : [])])).filter((n) => Number.isInteger(n) && n >= 0);
+  s.ownedBoards = Array.from(new Set([0, ...(Array.isArray(s.ownedBoards) ? s.ownedBoards : [])])).filter((n) => Number.isInteger(n) && n >= 0);
+  s.cards = s.cards && typeof s.cards === "object" ? { ...s.cards } : {};
+  s.equipped = Array.isArray(s.equipped) ? s.equipped.slice(0, 3) : [];
+  s.level = Math.max(1, Math.floor(s.level || 1));
+  const rawMissions = Array.isArray(s.missions) && s.missions.length === 3 ? s.missions : null;
+  if (!rawMissions) {
+    s.missions = newMissionSet(s.level);
+    s.setDone = 0;
+  } else {
+    const usedIds: string[] = [];
+    s.missions = rawMissions.map((m) => {
+      const tpl = MISSION_TPLS.find((x) => x.id === m?.tpl);
+      if (!tpl) {
+        const rep = newMission(s.level, usedIds);
+        usedIds.push(rep.tpl);
+        return rep;
+      }
+      usedIds.push(tpl.id);
+      const target = Math.min(tpl.maxTarget ?? Infinity, Math.max(1, Math.floor(m.target || tpl.base)));
+      const progress = Math.min(target, Math.max(0, Number(m.progress) || 0));
+      const done = !!m.done || progress >= target;
+      return { tpl: tpl.id, target, progress: done ? target : progress, done, coins: Math.max(40, Math.floor(m.coins || 120)), keys: Math.max(0, Math.floor(m.keys || 0)) };
+    });
+    s.setDone = s.missions.filter((m) => m.done).length;
+  }
+  return s;
+}
+
 let bridgeReady = false;
+let lateInitAttached = false;
+let pendingSavePayload: string | null = null;
+let saveDebounce: number | undefined;
 
 function bridge(): any | null {
   return bridgeReady ? window.bridge ?? null : null;
 }
 
-export async function initPlatform(): Promise<void> {
+export async function initPlatform(onLateReady?: () => void): Promise<void> {
   try {
     const b = window.bridge;
     if (!b || typeof b.initialize !== "function") return;
+    const initP = Promise.resolve(b.initialize());
+    let timedOut = false;
     await Promise.race([
-      b.initialize(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000)),
+      initP.then(() => {
+        bridgeReady = true;
+      }),
+      new Promise<void>((res) =>
+        setTimeout(() => {
+          timedOut = true;
+          res();
+        }, 4000)
+      ),
     ]);
-    bridgeReady = true;
+    if (timedOut && !lateInitAttached) {
+      lateInitAttached = true;
+      initP.then(
+        () => {
+          bridgeReady = true;
+          onLateReady?.();
+        },
+        () => {
+          bridgeReady = false;
+        }
+      );
+    }
   } catch {
     bridgeReady = false;
   }
@@ -98,14 +167,52 @@ export function setLoadingProgress(pct: number) {
 }
 
 export function loadSave(): SaveData {
-  let data = defaultSave();
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) data = { ...data, ...JSON.parse(raw) };
+    if (raw) return sanitizeSave(JSON.parse(raw) as Partial<SaveData>);
   } catch {
     /* ignore */
   }
-  return data;
+  return defaultSave();
+}
+
+export function mergeSaves(aRaw: SaveData, bRaw: SaveData): SaveData {
+  const a = sanitizeSave(aRaw);
+  const b = sanitizeSave(bRaw);
+  const aTs = a.updatedAt ?? 0;
+  const bTs = b.updatedAt ?? 0;
+  const aRich = a.totalRuns + (a.lastDaily ? 1 : 0) + a.owned.length + Object.keys(a.cards).length;
+  const bRich = b.totalRuns + (b.lastDaily ? 1 : 0) + b.owned.length + Object.keys(b.cards).length;
+  const newer = bTs !== aTs ? (bTs > aTs ? b : a) : bRich > aRich ? b : a;
+  const cards: Record<string, number> = { ...a.cards };
+  for (const [k, v] of Object.entries(b.cards)) cards[k] = Math.max(cards[k] ?? 0, v ?? 0);
+  const useBMissions = b.level !== a.level ? b.level > a.level : b.setDone !== a.setDone ? b.setDone > a.setDone : newer === b;
+  const priM = useBMissions ? b : a;
+  const secM = useBMissions ? a : b;
+  const missions = priM.missions.map((m, i) => {
+    const o = secM.missions[i];
+    if (priM.level === secM.level && o && o.tpl === m.tpl) {
+      const progress = Math.min(m.target, Math.max(m.progress, o.progress));
+      const done = m.done || o.done || progress >= m.target;
+      return { ...m, progress: done ? m.target : progress, done };
+    }
+    return m;
+  });
+  return sanitizeSave({
+    ...newer,
+    best: Math.max(a.best, b.best),
+    totalRuns: Math.max(a.totalRuns, b.totalRuns),
+    totalCoinsCollected: Math.max(a.totalCoinsCollected, b.totalCoinsCollected),
+    totalDistance: Math.max(a.totalDistance, b.totalDistance),
+    tutorialDone: a.tutorialDone || b.tutorialDone,
+    owned: Array.from(new Set([...a.owned, ...b.owned])),
+    ownedBoards: Array.from(new Set([...a.ownedBoards, ...b.ownedBoards])),
+    cards,
+    level: Math.max(a.level, b.level),
+    missions,
+    setDone: missions.filter((m) => m.done).length,
+    updatedAt: Math.max(aTs, bTs),
+  });
 }
 
 export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
@@ -117,11 +224,7 @@ export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
       new Promise((res) => setTimeout(() => res(null), 2500)),
     ]);
     if (typeof remote === "string" && remote.length > 2) {
-      const parsed = JSON.parse(remote) as SaveData;
-      // keep whichever progress is further along
-      if ((parsed.totalCoinsCollected ?? 0) > (local.totalCoinsCollected ?? 0) || parsed.best > local.best) {
-        return { ...defaultSave(), ...parsed };
-      }
+      return mergeSaves(local, JSON.parse(remote) as SaveData);
     }
   } catch {
     /* ignore */
@@ -129,22 +232,38 @@ export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
   return local;
 }
 
-export function persistSave(data: SaveData) {
-  const raw = JSON.stringify(data);
-  // Playgama requirement: saves go through Bridge storage on the portal;
-  // localStorage is only the fallback for local / offline play
-  if (bridge()?.storage) {
+export function flushSave() {
+  if (saveDebounce !== undefined) {
+    window.clearTimeout(saveDebounce);
+    saveDebounce = undefined;
+  }
+  const payload = pendingSavePayload;
+  if (!payload) return;
+  pendingSavePayload = null;
+  const st = bridge()?.storage;
+  if (st?.set) {
     try {
-      bridge().storage.set(KEY, raw);
+      Promise.resolve(st.set(KEY, payload)).catch(() => {
+        /* ignore */
+      });
     } catch {
       /* ignore */
     }
-    return;
   }
+}
+
+export function persistSave(data: SaveData) {
+  const stamped: SaveData = { ...data, updatedAt: Date.now() };
+  const raw = JSON.stringify(stamped);
   try {
     localStorage.setItem(KEY, raw);
   } catch {
     /* ignore */
+  }
+  if (bridge()?.storage) {
+    pendingSavePayload = raw;
+    if (saveDebounce !== undefined) window.clearTimeout(saveDebounce);
+    saveDebounce = window.setTimeout(flushSave, 400);
   }
 }
 

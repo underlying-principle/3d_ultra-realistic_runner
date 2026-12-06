@@ -10,6 +10,8 @@ import {
   MISSION_TPLS,
   PACKS,
   SHOP,
+  applyRunStats,
+  awardCard,
   cardLevel,
   claimDaily,
   dailyState,
@@ -48,6 +50,7 @@ interface Props {
   cycleQuality: () => void;
   setView: (v: ViewMode) => void;
   setTod: (t: TodMode) => void;
+  onSheetOpen?: (open: boolean) => void;
 }
 
 function Pill({ children, className = "" }: { children: React.ReactNode; className?: string }) {
@@ -93,6 +96,11 @@ export default function MenuScreen(p: Props) {
     else g.setShowcase(0.5, tab === "home" ? 0.4 : 0.26);
   }, [tab, landscape, game]);
 
+  useEffect(() => {
+    p.onSheetOpen?.(tab !== "home");
+    return () => p.onSheetOpen?.(false);
+  }, [tab, p.onSheetOpen]);
+
   const browse = (d: number) => {
     const n = (skinView + d + SKINS.length) % SKINS.length;
     setSkinView(n);
@@ -108,12 +116,18 @@ export default function MenuScreen(p: Props) {
   useEffect(() => {
     if (tab !== "runners") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.code === "ArrowLeft") browse(-1);
-      else if (e.code === "ArrowRight") browse(1);
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        browse(-1);
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        browse(1);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [tab, skinView]);
 
   const back = () => {
     audio.click();
@@ -246,11 +260,18 @@ export default function MenuScreen(p: Props) {
     if (save.coins < pk.price) return;
     const ids: string[] = [];
     for (let i = 0; i < pk.count; i++) ids.push(rollCard(i === 0 ? pk.min : "common"));
-    const cards = { ...save.cards };
-    for (const id of ids) cards[id] = (cards[id] ?? 0) + 1;
-    update({ coins: save.coins - pk.price, cards });
+    let cards = save.cards;
+    let bonusCoins = 0;
+    for (const id of ids) {
+      const aw = awardCard(cards, id, 1);
+      cards = aw.cards;
+      bonusCoins += aw.bonusCoins;
+    }
+    update({ coins: save.coins - pk.price + bonusCoins, cards });
     audio.box();
-    reveal(ids.map((id) => ({ kind: "card" as const, amount: 1, id, label: id, icon: "" })), pk.name.toUpperCase());
+    const rewards: Reward[] = ids.map((id) => ({ kind: "card" as const, amount: 1, id, label: id, icon: "" }));
+    if (bonusCoins > 0) rewards.push({ kind: "coins", amount: bonusCoins, label: `${bonusCoins} Max-Card Coins`, icon: "🪙" });
+    reveal(rewards, pk.name.toUpperCase());
   };
 
   const sel = selCard ? CARDS.find((c) => c.id === selCard) : null;
@@ -310,7 +331,7 @@ export default function MenuScreen(p: Props) {
             <CardView key={c.id} id={c.id} copies={save.cards[c.id] ?? 0} equipped={save.equipped.includes(c.id)} small onClick={() => setSelCard(c.id)} />
           ))}
         </div>
-        <div className="text-center text-[11px] font-bold text-white/55">Collect duplicates to level cards up to 5 · Equip up to 3</div>
+        <div className="text-center text-[11px] font-bold text-white/55">Collect duplicates to level up (max lv 5 / 20 copies; extras convert to coins) · Equip up to 3</div>
       </div>
     </Sheet>
   );
@@ -337,7 +358,7 @@ export default function MenuScreen(p: Props) {
           </div>
         </div>
         {save.missions.map((m, i) => {
-          const t = MISSION_TPLS.find((x) => x.id === m.tpl)!;
+          const t = MISSION_TPLS.find((x) => x.id === m.tpl) ?? MISSION_TPLS[0];
           const pct = Math.min(100, (m.progress / m.target) * 100);
           return (
             <div key={i} className={`rounded-2xl p-3 ${m.done ? "bg-green-600/30 ring-2 ring-green-400/60" : "bg-black/30"}`}>
@@ -373,7 +394,7 @@ export default function MenuScreen(p: Props) {
           </div>
           <div className="grid grid-cols-7 gap-1.5">
             {DAILY.map((d, i) => {
-              const done = i < daily.day || (!daily.canClaim && i === daily.day - 1 + (daily.day === 0 ? 7 : 0));
+              const done = i < daily.claimedCount;
               const today = daily.canClaim && i === daily.day;
               return (
                 <div key={d.day} className={`flex flex-col items-center rounded-xl p-1.5 text-center ${today ? "bg-yellow-400/30 ring-2 ring-yellow-300" : done ? "bg-green-500/25" : "bg-white/8"}`}>
@@ -395,8 +416,12 @@ export default function MenuScreen(p: Props) {
     if (save.coins < it.price) return;
     if (it.grant.box) {
       const r = rollBox();
-      update({ coins: save.coins - it.price, ...grantReward({ ...save, coins: save.coins - it.price }, r) });
+      const afterSpend = { ...save, coins: save.coins - it.price };
+      const granted = { ...afterSpend, ...grantReward(afterSpend, r) };
+      const mr = applyRunStats(granted, { boxes: 1 });
+      update({ ...granted, ...mr.save });
       audio.box();
+      if (mr.leveledUp) audio.levelUp();
       reveal([r], "MYSTERY BOX");
       return;
     }

@@ -1,8 +1,22 @@
+import { useEffect, useState } from "react";
 import type { HudData, TutorialInfo, ViewMode } from "../game/Game";
 import { Coin, EyeIcon, IconBtn, PauseIcon } from "./common";
 
-/** touch-first device: on-screen buttons and keyboard hints follow it (Playgama 1.4.7 / 1.5.4) */
-const COARSE = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
+function useIsCoarse() {
+  const [coarse, setCoarse] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true);
+  useEffect(() => {
+    const mq = window.matchMedia?.("(pointer: coarse)");
+    const onMq = () => setCoarse(mq.matches);
+    const onTouch = () => setCoarse(true);
+    mq?.addEventListener?.("change", onMq);
+    window.addEventListener("touchstart", onTouch, { passive: true, once: true });
+    return () => {
+      mq?.removeEventListener?.("change", onMq);
+      window.removeEventListener("touchstart", onTouch);
+    };
+  }, []);
+  return coarse;
+}
 
 export interface ToastItem {
   id: number;
@@ -13,7 +27,7 @@ export interface ToastItem {
 }
 
 const POWER_META: Array<{ key: keyof HudData; label: string; color: string }> = [
-  { key: "rift", label: "THE RIFT", color: "#b06aff" },
+  { key: "rift", label: "DIMENSION", color: "#b06aff" },
   { key: "drill", label: "UNDERGROUND", color: "#ffb52b" },
   { key: "dive", label: "SKY DIVE", color: "#7fd8ff" },
   { key: "chute", label: "PARACHUTE", color: "#ff6a6a" },
@@ -44,13 +58,14 @@ interface Props {
 }
 
 export default function Hud({ hud, best, paused, dying, view, boards, toasts, tutorial, onFly, onSkipTutorial, onPause, onView, onHover }: Props) {
+  const coarse = useIsCoarse();
   const playing = !paused && !dying;
   const fill = Math.min(1, hud.flowFill);
   const hoverOn = hud.hover > 0;
   return (
     <div className="safe-pad pointer-events-none absolute inset-0 z-10">
       {hud.caught && playing && <div className="danger-vignette absolute inset-0" />}
-      {hud.zoneId === "rift" && <div className="rift-vignette absolute inset-0" />}
+      {(hud.edgeFall || hud.zoneId === "rift") && <div className="rift-vignette absolute inset-0" />}
       {hud.inTunnel && <div className="tunnel-vignette absolute inset-0" />}
       {view === "fps" && <div className="fps-vignette absolute inset-0" />}
 
@@ -65,6 +80,11 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
             <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest">
               {TOD_ICON[hud.todLabel]} {hud.todLabel}
             </span>
+            {hud.edgeFall && playing && (
+              <span className="rounded-full bg-fuchsia-700/80 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-white ring-1 ring-fuchsia-300/60">
+                ⚠️ VOID EDGE
+              </span>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -93,7 +113,10 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
             <div key={p.key} className="flex w-44 items-center gap-2 rounded-full bg-black/55 px-2 py-1">
               <span className="h-3 w-3 rounded-full" style={{ background: p.color, boxShadow: `0 0 10px ${p.color}` }} />
               <div className="flex-1">
-                <div className="text-[10px] font-extrabold tracking-wider">{p.label}</div>
+                <div className="text-[10px] font-extrabold tracking-wider">
+                  {p.label}
+                  {p.key === "hover" && hud.hoverHits > 0 ? ` · 🛡️ x${hud.hoverHits}` : ""}
+                </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-white/20">
                   <div className="h-full rounded-full" style={{ width: `${Math.max(0, v) * 100}%`, background: p.color }} />
                 </div>
@@ -150,27 +173,27 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
         ))}
       </div>
 
-      {/* sky flight button (3 free per run) */}
-      {playing && COARSE && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
+      {/* sky flight button (available on both touch and desktop / touch laptops) */}
+      {playing && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
         <div className="pointer-events-auto absolute bottom-[calc(7%+88px)] right-3 sm:bottom-[calc(8%+88px)]">
           <button onClick={onFly} aria-label="Sky flight" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "fly" ? "ring-ping btn-orange pulse" : hud.sky > 0 ? "btn-orange" : "btn-glass opacity-60"}`}>
             ✈️
-            <span className="-mt-1 text-[10px] font-black">x{hud.sky}</span>
+            <span className="-mt-1 text-[10px] font-black">x{hud.sky}{!coarse ? " · F" : ""}</span>
           </button>
         </div>
       )}
 
-      {/* riftboard button — works on the ground and while sky-flying */}
-      {!hoverOn && playing && COARSE && hud.jet <= 0 && (
+      {/* riftboard button — available on both touch and desktop */}
+      {!hoverOn && playing && hud.jet <= 0 && (
         <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
-          <button onClick={onHover} className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
+          <button onClick={onHover} aria-label="Riftboard" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
             🛹
-            <span className="-mt-1 text-[10px] font-black">{tutorial ? "FREE" : `x${boards}`}</span>
+            <span className="-mt-1 text-[10px] font-black">{tutorial ? "FREE" : `x${boards}`}{!coarse ? " · H" : ""}</span>
           </button>
         </div>
       )}
 
-      {tutorial && playing && <TutorialCard t={tutorial} onSkip={onSkipTutorial} />}
+      {tutorial && playing && <TutorialCard t={tutorial} coarse={coarse} onSkip={onSkipTutorial} />}
     </div>
   );
 }
@@ -184,7 +207,7 @@ const GESTURE: Record<string, { icon: string; anim: string; keys: string[] }> = 
   fly: { icon: "✈️", anim: "tap-pulse 1.1s ease-in-out infinite", keys: ["F", "Q"] },
 };
 
-function TutorialCard({ t, onSkip }: { t: TutorialInfo; onSkip: () => void }) {
+function TutorialCard({ t, coarse, onSkip }: { t: TutorialInfo; coarse: boolean; onSkip: () => void }) {
   const g = GESTURE[t.kind];
   return (
     <>
@@ -203,7 +226,7 @@ function TutorialCard({ t, onSkip }: { t: TutorialInfo; onSkip: () => void }) {
               </span>
             </div>
             <span className="text-[12px] font-bold leading-tight text-white/90">{t.text}</span>
-            {!COARSE && g.keys.length > 0 && (
+            {!coarse && g.keys.length > 0 && (
               <div className="flex flex-wrap gap-1">
                 {g.keys.map((k) => (
                   <span key={k} className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] font-black tracking-wider">

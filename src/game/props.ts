@@ -168,6 +168,14 @@ export class Props {
     return this.cache.get(k) as T;
   }
 
+  private sharedGeo<T extends THREE.BufferGeometry>(k: string, f: () => T): T {
+    return this.memo(k, () => {
+      const g = f();
+      g.userData.shared = true;
+      return g;
+    });
+  }
+
   // ---------------------------------------------------------------- pickups
   makePickup(kind: PickupKind): THREE.Group {
     const colors: Record<PickupKind, number> = {
@@ -186,14 +194,17 @@ export class Props {
     const tex = (this.a.icons as Record<string, THREE.Texture>)[kind] ?? this.icons[kind];
     const g = new THREE.Group();
     const col = new THREE.Color(colors[kind]);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.05, 10, 36), new THREE.MeshBasicMaterial({ color: col.clone().multiplyScalar(2.2), toneMapped: false }));
+    const ringGeo = this.sharedGeo("pkRing1", () => new THREE.TorusGeometry(0.62, 0.05, 10, 36));
+    const ring2Geo = this.sharedGeo("pkRing2", () => new THREE.TorusGeometry(0.62, 0.03, 8, 36));
+    const coreGeo = this.sharedGeo("pkCore", () => new THREE.SphereGeometry(0.58, 24, 16));
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: col.clone().multiplyScalar(2.2), toneMapped: false }));
     ring.name = "ring";
     g.add(ring);
-    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.03, 8, 36), new THREE.MeshBasicMaterial({ color: col.clone().multiplyScalar(1.6), toneMapped: false }));
+    const ring2 = new THREE.Mesh(ring2Geo, new THREE.MeshBasicMaterial({ color: col.clone().multiplyScalar(1.6), toneMapped: false }));
     ring2.name = "ring2";
     ring2.rotation.y = Math.PI / 2;
     g.add(ring2);
-    g.add(new THREE.Mesh(new THREE.SphereGeometry(0.58, 24, 16), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, depthWrite: false })));
+    g.add(new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22, depthWrite: false })));
     const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
     icon.scale.set(0.95, 0.95, 1);
     g.add(icon);

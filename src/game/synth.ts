@@ -680,6 +680,35 @@ export class SynthEngine {
     this.noise(t, 0.26, 0.22, this.sfx, { type: "lowpass", f0: 900, f1: 200 });
   }
 
+  caught() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(160, t, 0.28, "sawtooth", 0.25, this.sfx, { slideTo: 55, attack: 0.004 });
+    this.tone(440, t + 0.08, 0.14, "square", 0.14, this.sfx, { slideTo: 210 });
+    this.noise(t, 0.25, 0.22, this.sfx, { type: "lowpass", f0: 1400, f1: 300 });
+  }
+
+  edgeFall() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(480, t, 0.75, "sine", 0.18, this.sfx, { slideTo: 95, attack: 0.02 });
+    this.noise(t, 0.75, 0.16, this.sfx, { type: "bandpass", f0: 1800, f1: 260 });
+  }
+
+  explode() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(95, t, 0.45, "sine", 0.36, this.sfx, { slideTo: 24, attack: 0.002 });
+    this.noise(t, 0.55, 0.3, this.sfx, { type: "lowpass", f0: 1800, f1: 180 });
+  }
+
+  zap() {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(980, t, 0.18, "sawtooth", 0.18, this.sfx, { slideTo: 220, attack: 0.002 });
+    this.noise(t, 0.16, 0.14, this.sfx, { type: "bandpass", f0: 4200, f1: 1200 });
+  }
+
   // ------------------------------------------------------------------- music
   startMusic() {
     if (!this.ctx || this.musicPlaying) return;

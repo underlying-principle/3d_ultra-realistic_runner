@@ -21,12 +21,14 @@ import {
   showInterstitial,
   showRewarded,
   platformLanguage,
+  gotAchievement,
   type SaveData,
 } from "./game/platform";
 import { MISSION_TPLS, applyRunStats, awardCard, cardById, computeMods, grantReward, rollCard, scoreMultiplierForLevel, type MissionSlot, type Reward } from "./game/meta";
 import { CardView, Coin, RewardModal, SoundIcon } from "./ui/common";
 import Hud, { type ToastItem } from "./ui/Hud";
 import MenuScreen from "./ui/MenuScreen";
+import { Glyph } from "./ui/Glyph";
 
 const EMPTY_HUD: HudData = {
   score: 0,
@@ -111,6 +113,8 @@ export default function App() {
   const resumeTimerRef = useRef<number | undefined>(undefined);
   const toastId = useRef(0);
   const reviveCount = useRef(0);
+  /** Playgama 2.2.4: a rewarded revive is offered at most once per attempt */
+  const [adReviveUsed, setAdReviveUsed] = useState(false);
   const bank = useRef<{ coins: number; stats: Record<string, number>; distance: number; counted: boolean; completed: MissionSlot[]; leveledUp: boolean }>({
     coins: 0,
     stats: {},
@@ -122,16 +126,17 @@ export default function App() {
   adBusyRef.current = adBusy;
   rewardRef.current = reward;
 
-  const updateSave = useCallback((patch: Partial<SaveData>) => {
+  /** `persist: false` keeps the change in memory only (mid-run checkpoints): the next real save carries it */
+  const updateSave = useCallback((patch: Partial<SaveData>, persist = true) => {
     const next = { ...saveRef.current, ...patch };
     saveRef.current = next;
     setSave(next);
-    persistSave(next);
+    if (persist) persistSave(next);
   }, []);
 
   // ---------------------------------------------------------------- run banking
   const bankRun = useCallback(
-    (r: RunResult, finalize = true) => {
+    (r: RunResult, finalize = true, persist = true) => {
       const s = saveRef.current;
       const base = bank.current;
       const dCoins = Math.max(0, r.coins - base.coins);
@@ -167,7 +172,7 @@ export default function App() {
         completed: finalize ? [] : nextCompleted,
         leveledUp: finalize ? false : leveledUp,
       };
-      updateSave(basePatch);
+      updateSave(basePatch, persist || finalize);
       if (finalize) flushSave();
       return {
         completed: nextCompleted,
@@ -255,6 +260,7 @@ export default function App() {
               try {
                 const extra = bankRun(r, true);
                 setResult({ ...r, ...extra });
+                if (r.newBest) gotAchievement();
                 if (extra.leveledUp) audio.levelUp();
               } catch (e) {
                 console.error("onGameOver error", e);
@@ -307,7 +313,8 @@ export default function App() {
       bindPlatform(game);
       setReady(true);
       setLoadingProgress(100);
-      gameReady();
+      // game_ready once the first playable frame is actually on screen and the loading overlay is gone
+      requestAnimationFrame(() => requestAnimationFrame(() => !disposed && gameReady()));
     }, 60);
     return () => {
       disposed = true;
@@ -372,10 +379,12 @@ export default function App() {
         audio.hold("hidden", true);
       } else audio.hold("hidden", false);
     };
+    // in-memory checkpoint only: Playgama flags storage that is written every few seconds;
+    // it is persisted on run end, pause / tab hide, page hide and settings changes instead
     const periodic = window.setInterval(() => {
       if (stateRef.current === "playing") {
         const snap = gameRef.current?.snapshot();
-        if (snap && (snap.coins > 0 || snap.distance > 0)) bankRun(snap, false);
+        if (snap && (snap.coins > 0 || snap.distance > 0)) bankRun(snap, false, false);
       }
     }, 5000);
     document.addEventListener("visibilitychange", vis);
@@ -405,6 +414,7 @@ export default function App() {
     }
     setResult(null);
     setNoAd(false);
+    setAdReviveUsed(false);
     reviveCount.current = 0;
     bank.current = { coins: 0, stats: {}, distance: 0, counted: false, completed: [], leveledUp: false };
     const s = saveRef.current;
@@ -416,8 +426,18 @@ export default function App() {
     g.start({ head, tutorial: tutorialRun });
   }, [adBusy, updateSave]);
 
-  const toMenu = useCallback(() => {
+  const toMenu = useCallback(async () => {
+    if (adBusyRef.current) return;
     audio.click();
+    if (stateRef.current === "over") {
+      // natural pause: game over -> main menu (the Bridge decides whether an ad is due)
+      setAdBusy(true);
+      await showInterstitial(
+        () => audio.hold("ad", true),
+        () => audio.hold("ad", false)
+      );
+      setAdBusy(false);
+    }
     audio.stopMusic();
     gameRef.current?.goMenu();
     setResult(null);
@@ -484,6 +504,7 @@ export default function App() {
     );
     setAdBusy(false);
     if (ok) {
+      setAdReviveUsed(true);
       reviveCount.current++;
       setResult(null);
       g.revive();
@@ -553,7 +574,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [play, startResumeCountdown]);
 
-  const canRevive = rewardedSupported();
+  const canRevive = rewardedSupported() && !adReviveUsed;
   const getGame = useCallback(() => gameRef.current, []);
   const reveal = useCallback((rewards: Reward[], title: string) => setReward({ rewards, title }), []);
   const onSheetOpen = useCallback((open: boolean) => {
@@ -654,14 +675,14 @@ export default function App() {
             <div className="grid w-full grid-cols-3 gap-1.5">
               {(["chase", "fps", "action"] as ViewMode[]).map((v) => (
                 <button key={v} onClick={() => setView(v)} className={`rounded-xl py-2 text-[11px] font-black tracking-wider active:scale-95 ${save.view === v ? "btn-blue" : "btn-glass"}`}>
-                  {v === "fps" ? "👁 1ST PERSON" : v === "chase" ? "🎥 CHASE" : "🎬 ACTION"}
+                  {v === "fps" ? <><Glyph e="👁" /> 1ST PERSON</> : v === "chase" ? <><Glyph e="🎥" /> CHASE</> : <><Glyph e="🎬" /> ACTION</>}
                 </button>
               ))}
             </div>
             <div className="grid w-full grid-cols-4 gap-1.5">
               {(["auto", "day", "sunset", "night"] as TodMode[]).map((t) => (
                 <button key={t} onClick={() => setTod(t)} className={`rounded-xl py-2 text-[11px] font-black tracking-wider active:scale-95 ${save.tod === t ? "btn-orange" : "btn-glass"}`}>
-                  {t === "auto" ? "🔄 AUTO" : t === "day" ? "☀️ DAY" : t === "sunset" ? "🌇 DUSK" : "🌙 NIGHT"}
+                  {t === "auto" ? <><Glyph e="🔄" /> AUTO</> : t === "day" ? <><Glyph e="☀" /> DAY</> : t === "sunset" ? <><Glyph e="🌇" /> DUSK</> : <><Glyph e="🌙" /> NIGHT</>}
                 </button>
               ))}
             </div>
@@ -701,18 +722,18 @@ export default function App() {
                 <span className="flex items-center gap-1.5">
                   <Coin /> +{result.coins}
                 </span>
-                <span>📏 {result.distance.toLocaleString()} m</span>
-                <span>🏆 {result.best.toLocaleString()}</span>
-                <span>🌊 x{result.stats.flowMax}</span>
+                <span><Glyph e="📏" /> {result.distance.toLocaleString()} m</span>
+                <span><Glyph e="🏆" /> {result.best.toLocaleString()}</span>
+                <span><Glyph e="🌊" /> x{result.stats.flowMax}</span>
               </div>
-              {result.zone && <div className="mt-1 text-[11px] font-bold tracking-widest text-white/60">📍 {result.zone}</div>}
+              {result.zone && <div className="mt-1 text-[11px] font-bold tracking-widest text-white/60"><Glyph e="📍" /> {result.zone}</div>}
             </div>
 
             {(result.rewards.length > 0 || result.drop) && (
               <div className="flex w-full flex-wrap items-center justify-center gap-2 rounded-2xl bg-white/8 p-2 text-xs font-bold">
                 {result.rewards.map((r, i) => (
                   <span key={i} className="rounded-full bg-black/40 px-2.5 py-1">
-                    {r.icon} {r.label}
+                    <Glyph e={r.icon} /> {r.label}
                   </span>
                 ))}
                 {result.drop && (
@@ -741,9 +762,9 @@ export default function App() {
                   <div key={i} className={`rounded-xl px-2.5 py-1.5 ${justDone ? "bg-green-600/35 ring-1 ring-green-400" : "bg-black/30"}`}>
                     <div className="flex items-center justify-between text-[11px] font-black">
                       <span>
-                        {m.done ? "✅" : t.icon} {t.text(m.target)}
+                        <Glyph e={m.done ? "✅" : t.icon} /> {t.text(m.target)}
                       </span>
-                      <span>{justDone ? `+${m.coins}🪙` : `${Math.floor(m.progress)}/${m.target}`}</span>
+                      <span>{justDone ? <>+{m.coins} <Glyph e="🪙" /></> : `${Math.floor(m.progress)}/${m.target}`}</span>
                     </div>
                     <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/15">
                       <div className="h-full rounded-full bg-gradient-to-r from-yellow-300 to-orange-500" style={{ width: `${Math.min(100, (m.progress / m.target) * 100)}%` }} />
@@ -755,7 +776,7 @@ export default function App() {
 
             {save.keys >= keyCost && (
               <button onClick={reviveWithKey} className="btn-orange pulse flex w-full items-center justify-center gap-2 rounded-2xl py-2.5 text-lg font-black tracking-wide">
-                🔑 USE {keyCost} KEY{keyCost > 1 ? "S" : ""} · CONTINUE <span className="text-xs opacity-80">({save.keys} owned)</span>
+                <Glyph e="🔑" /> USE {keyCost} KEY{keyCost > 1 ? "S" : ""} · CONTINUE <span className="text-xs opacity-80">({save.keys} owned)</span>
               </button>
             )}
             {canRevive && (

@@ -4,6 +4,8 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { makeBarrel, makeGate, makeSweeper } from "./extra";
+import { bakeStatic } from "./bake";
+import { isTouchDevice } from "./platform";
 import { CRUMBLE_LEN, makeBoulder, makeCrumble, makePole } from "./obstacles3";
 import { audio } from "./audio";
 import {
@@ -150,11 +152,19 @@ export interface GameEvents {
   onContextLost?: (lost: boolean) => void;
 }
 
+// Pixel-ratio caps are the single biggest GPU cost on phones (a 3x screen at dpr 1.75 shades ~3x the
+// pixels of dpr 1). Medium was the default on most desktops and was fill-rate bound with a 2048 shadow map.
 const QUALITY: Record<Quality, { dpr: number; shadow: number; bloom: boolean; decor: number }> = {
-  low: { dpr: 1.25, shadow: 0, bloom: false, decor: 0 },
-  medium: { dpr: 1.75, shadow: 2048, bloom: false, decor: 1 },
+  low: { dpr: 1, shadow: 0, bloom: false, decor: 0 },
+  medium: { dpr: 1.5, shadow: 1024, bloom: false, decor: 1 },
   high: { dpr: 2, shadow: 2048, bloom: true, decor: 2 },
 };
+/** touch-first devices get a lower pixel-ratio ceiling on every tier (tiny screens, hot GPUs) */
+const TOUCH_DPR_CAP = 1.5;
+/** distance (m) over which row difficulty ramps from 0 to 1 (was 5 km: most sessions never got hard) */
+const DIFF_DIST = 2800;
+/** distance (m) at which the distance-driven speed curve reaches ~63% of the way to MAX_SPEED */
+const SPEED_DIST = 3200;
 
 const NUM_CHUNKS = 7;
 const SPAWN_Z = -215;
@@ -310,6 +320,15 @@ export class Game {
   state: GameState = "menu";
   private quality: Quality = "medium";
   private dprScale = 1;
+  /** runtime auto-degrade steps taken by the frame-rate governor: 1 = bloom off, 2 = shadows off */
+  private perfTier = 0;
+  private perfLow = 0;
+  private touchFirst = typeof window !== "undefined" && isTouchDevice();
+  /** near-miss chain (combo) state */
+  private nearChain = 0;
+  private nearT = 0;
+  private slowmoT = 0;
+  private fovKick = 0;
   private raf = 0;
   private lastT = 0;
   private time = 0;
@@ -370,6 +389,14 @@ export class Game {
   private lastPickupDist = 0;
   /** player-travel distance up to which each lane is a moving-train corridor (nothing may stand there) */
   private laneHold = [0, 0, 0];
+  /**
+   * Per-lane [from, to] player-travel windows in which a moving train sweeps the lane. A parked hazard
+   * placed well BEFORE a train's arrival slot is passed by the runner before the train gets there and the
+   * train only crosses that spot behind the camera, so it never clips through it. The old single
+   * `laneHold` end-mark blocked the whole lane from now until the train had gone, which is why most rows
+   * near moving trains fell back to empty coin strips.
+   */
+  private laneHolds: Array<Array<[number, number]>> = [[], [], []];
   /** lanes reserved at the row currently being spawned */
   private heldLane = [false, false, false];
   private riftCoins = 0;
@@ -409,6 +436,10 @@ export class Game {
   private errored = false;
   private timeScale = 1;
   private passedCount = 0;
+  /** row-type histogram of the current run (debug / balancing probe) */
+  private rowTypes: Record<string, number> = {};
+  private rowMeters: Record<string, number> = {};
+  private lastRowType = "";
   private baseSp = BASE_SPEED;
   private skyCharges = 3;
   private tut: { step: number; phase: "intro" | "approach" | "gap" | "wait" | "flying"; wait: boolean; need: string; t: number; obs: Record<string, Obstacle | undefined> } | null = null;
@@ -450,7 +481,7 @@ export class Game {
   private camFov = 58;
 
   // input
-  private touches = new Map<number, { x: number; y: number; t: number; moved: boolean }>();
+  private touches = new Map<number, { x: number; y: number; t: number; moved: boolean; sx: number; sy: number; dir: number }>();
   private lastTap = 0;
   private cleanup: Array<() => void> = [];
 
@@ -654,8 +685,21 @@ export class Game {
     u.uSunVis.value = clamp(1 - t.night * 1.3, 0, 1) * 0.9 + t.night * 0.25;
   }
 
+  /** toggles the sun's shadow pass; materials must recompile when shadow receiving changes */
+  private setShadows(on: boolean) {
+    if (this.renderer.shadowMap.enabled === on && this.sun.castShadow === on) return;
+    this.sun.castShadow = on;
+    this.renderer.shadowMap.enabled = on;
+    this.scene.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (m) (Array.isArray(m) ? m : [m]).forEach((mm) => (mm.needsUpdate = true));
+    });
+  }
+
   applyQuality(q: Quality) {
     this.quality = q;
+    this.perfTier = 0;
+    this.perfLow = 0;
     const cfg = QUALITY[q];
     const prevShadow = this.renderer.shadowMap.enabled;
     this.sun.castShadow = cfg.shadow > 0;
@@ -695,7 +739,8 @@ export class Game {
 
   private applyPixelRatio() {
     const cfg = QUALITY[this.quality];
-    const full = Math.max(1, Math.min(window.devicePixelRatio || 1, cfg.dpr));
+    const cap = this.touchFirst ? Math.min(cfg.dpr, TOUCH_DPR_CAP) : cfg.dpr;
+    const full = Math.max(1, Math.min(window.devicePixelRatio || 1, cap));
     // allow scaling down to 0.75 even on 1x DPR displays when FPS drops
     const pr = Math.round(Math.max(0.75, full * this.dprScale) * 4) / 4;
     this.renderer.setPixelRatio(pr);
@@ -728,10 +773,7 @@ export class Game {
     if (pool.length >= POOL_MIN) {
       v = pool.splice(rnd(pool.length), 1)[0];
     } else {
-      v = new THREE.Group();
-      const seed = rng((Math.random() * 1e9) | 0);
-      if (id === "city") this.assets.populate(v, seed, cfg.decor);
-      else this.world.populate(v, id, seed, cfg.decor, null);
+      v = this.buildVariant(id, cfg.decor);
     }
     if (c.variant) {
       c.decor.remove(c.variant);
@@ -752,6 +794,54 @@ export class Game {
       c.ground.visible = !bInfo?.hideGround;
       c.ground.material = this.world.groundFor(id) ?? this.assets.matGround;
     }
+  }
+
+  /** builds one scenery variant for a chunk and static-batches it (see bake.ts) */
+  private buildVariant(id: string, decor: number): THREE.Group {
+    const v = new THREE.Group();
+    const seed = rng((Math.random() * 1e9) | 0);
+    if (id === "city") this.assets.populate(v, seed, decor);
+    else this.world.populate(v, id, seed, decor, null);
+    bakeStatic(v);
+    return v;
+  }
+
+  /**
+   * Builds scenery for the zone the runner is about to enter a little at a time (one variant per frame,
+   * only while the frame budget allows), and pre-compiles its shaders. Previously a whole zone's worth of
+   * variants was generated - and its shaders compiled - on the frame the first chunk crossed into it,
+   * which was the hitch players saw as "buffering" at every zone gate.
+   */
+  private warmT = 0;
+  private warmDecor(dt: number) {
+    if (this.state !== "playing" && this.state !== "menu") return;
+    this.warmT -= dt;
+    if (this.warmT > 0 || this.dtSm > 1 / 40) return;
+    const want: string[] = [];
+    if (this.state === "playing") {
+      want.push(this.forced ?? this.zoneAt(this.distance + 120));
+      if (!this.forced) want.push(this.zoneAt(this.distance + 650));
+      if (this.obstacles.some((o) => o.kind === "portal")) want.push(RIFT_DIMS[(this.stats.rift ?? 0) % RIFT_DIMS.length]);
+      if (this.pickups.some((pk) => pk.kind === "drill")) want.push(UNDER_DIMS[(this.stats.drill ?? 0) % UNDER_DIMS.length]);
+    } else want.push(this.menuZone);
+    const cfg = QUALITY[this.quality];
+    for (const id of want) {
+      if (!BIOMES[id] && id !== "city") continue;
+      const key = `${id}|${this.quality}`;
+      let pool = this.decorPool.get(key);
+      if (!pool) this.decorPool.set(key, (pool = []));
+      if (pool.length >= POOL_MIN) continue;
+      const v = this.buildVariant(id, cfg.decor);
+      pool.push(v);
+      try {
+        void this.renderer.compileAsync(v, this.camera, this.scene).catch(() => undefined);
+      } catch {
+        /* compileAsync unsupported: shaders compile on first draw as before */
+      }
+      this.warmT = 0.05;
+      return;
+    }
+    this.warmT = 0.5;
   }
 
   private disposeVariant(v: THREE.Group) {
@@ -886,7 +976,7 @@ export class Game {
         return;
       }
       if (this.state !== "playing") return;
-      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: false });
+      this.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), moved: false, sx: e.clientX, sy: e.clientY, dir: -1 });
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
@@ -905,9 +995,14 @@ export class Game {
       const dy = e.clientY - t.y;
       const th = Math.max(22, Math.min(this.w, this.h) * 0.045);
       if (Math.abs(dx) < th && Math.abs(dy) < th) return;
+      // 0 left, 1 right, 2 up, 3 down. One long swipe used to fire a lane change every `th` pixels and
+      // throw the runner two lanes; repeating the same direction inside one touch now needs a much longer drag.
+      const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : 0) : dy < 0 ? 2 : 3;
+      if (dir === t.dir && Math.abs(dx) < th * 2.6 && Math.abs(dy) < th * 2.6) return;
       t.moved = true;
-      if (Math.abs(dx) > Math.abs(dy)) this.moveLane(dx > 0 ? 1 : -1);
-      else if (dy < 0) this.jump();
+      t.dir = dir;
+      if (dir === 0 || dir === 1) this.moveLane(dir === 1 ? 1 : -1);
+      else if (dir === 2) this.jump();
       else this.roll();
       t.x = e.clientX;
       t.y = e.clientY;
@@ -917,6 +1012,18 @@ export class Game {
       const t = this.touches.get(e.pointerId);
       if (t) {
         const now = performance.now();
+        // a very fast flick can lift before any pointermove crossed the threshold: still honour it
+        if (!t.moved && this.state === "playing" && e.type === "pointerup" && now - t.t < 260) {
+          const fx = e.clientX - t.sx;
+          const fy = e.clientY - t.sy;
+          const fth = Math.max(14, Math.min(this.w, this.h) * 0.028);
+          if (Math.abs(fx) >= fth || Math.abs(fy) >= fth) {
+            t.moved = true;
+            if (Math.abs(fx) > Math.abs(fy)) this.moveLane(fx > 0 ? 1 : -1);
+            else if (fy < 0) this.jump();
+            else this.roll();
+          }
+        }
         if (!t.moved && now - t.t < 220) {
           if (now - this.lastTap < 320) {
             this.tryHover();
@@ -1295,6 +1402,8 @@ export class Game {
     this.coinsF = 0;
     this.cursor = opts.tutorial ? -30 : -70;
     this.rows = 0;
+    this.rowTypes = {};
+    this.rowMeters = {};
     this.passedCount = 0;
     this.baseSp = opts.tutorial ? 9 : BASE_SPEED;
     this.skyCharges = 3;
@@ -1330,6 +1439,7 @@ export class Game {
     this.lastPortalDist = 200;
     this.lastPickupDist = 0;
     this.laneHold = [0, 0, 0];
+    this.laneHolds = [[], [], []];
     this.heldLane = [false, false, false];
     this.riftCoins = 0;
     this.tunnelEnd = 0;
@@ -1338,7 +1448,11 @@ export class Game {
     this.shield = this.mods.shield;
     this.reviveLeft = this.mods.revive;
     this.rewards = [];
-    this.stats = { coins: 0, distance: 0, jumps: 0, rolls: 0, near: 0, roof: 0, hover: 0, power: 0, rings: 0, rift: 0, drill: 0, boxes: 0, flowMax: 1, score: 0 };
+    this.stats = { coins: 0, distance: 0, jumps: 0, rolls: 0, near: 0, roof: 0, hover: 0, power: 0, rings: 0, rift: 0, drill: 0, boxes: 0, flowMax: 1, score: 0, chainMax: 0 };
+    this.nearChain = 0;
+    this.nearT = 0;
+    this.slowmoT = 0;
+    this.fovKick = 0;
     const p = this.player;
     p.lane = 1;
     p.prevLane = 1;
@@ -1450,6 +1564,11 @@ export class Game {
 
   private clearWorld() {
     for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
+    // the trains that reserved these corridors are gone: stale holds used to keep every row after a
+    // portal / drill warp an empty coin strip for the next ~150 m
+    this.laneHold = [0, 0, 0];
+    this.laneHolds = [[], [], []];
+    this.heldLane = [false, false, false];
     for (let i = 0; i < MAX_COINS; i++) {
       if (this.coins[i].alive) {
         this.coins[i].alive = false;
@@ -1530,7 +1649,7 @@ export class Game {
     }
     if (!this.tut) this.skyCharges--;
     this.startDive();
-    if (!this.tut) this.toast({ text: `✈ ${this.skyCharges} FREE FLIGHT${this.skyCharges === 1 ? "" : "S"} LEFT`, color: "#7fd8ff" });
+    if (!this.tut) this.toast({ text: `${this.skyCharges} FREE FLIGHT${this.skyCharges === 1 ? "" : "S"} LEFT`, color: "#7fd8ff" });
   }
 
   // ------------------------------------------------------------------ interactive tutorial (new players)
@@ -1606,8 +1725,17 @@ export class Game {
   }
 
   private tutTick(dt: number) {
+    if (this.fovKick > 0) this.fovKick = Math.max(0, this.fovKick - dt * 9);
     if (!this.tut) {
-      this.timeScale = 1;
+      // near-miss bullet time: dip to ~45% and ease back (real-time timer, so it never drags on)
+      if (this.slowmoT > 0 && this.state === "playing") {
+        this.slowmoT -= dt;
+        this.timeScale += (0.45 - this.timeScale) * (1 - Math.exp(-14 * dt));
+      } else {
+        this.slowmoT = 0;
+        this.timeScale += (1 - this.timeScale) * (1 - Math.exp(-6 * dt));
+        if (this.timeScale > 0.995) this.timeScale = 1;
+      }
       return;
     }
     const target = this.tut.wait && this.state === "playing" ? 0.012 : 1;
@@ -1806,15 +1934,18 @@ export class Game {
       const v = Math.max(this.baseSp, 4);
       const arrive = this.distance - (z * v) / (v + extra);
       o.arrive = arrive;
-      this.holdLane(lane, arrive, ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra));
+      this.holdLane(lane, arrive, ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra), len * 0.5 + 14);
     }
     this.obstacles.push(o);
     return o;
   }
 
   /** reserves a lane for a moving train until `for_` metres after its arrival slot */
-  private holdLane(lane: number, arrive: number, for_: number) {
+  private holdLane(lane: number, arrive: number, for_: number, before = 22) {
     this.laneHold[lane] = Math.max(this.laneHold[lane], arrive + for_);
+    const hs = this.laneHolds[lane];
+    for (let i = hs.length - 1; i >= 0; i--) if (hs[i][1] < this.distance) hs.splice(i, 1);
+    hs.push([arrive - before, arrive + for_]);
   }
 
   private pairConflicts(arrA: number, lenA: number, extA: number, arrB: number, lenB: number, extB: number, gap: number): boolean {
@@ -2066,11 +2197,11 @@ export class Game {
   }
 
   private rowGap(speed: number, d: number): number {
-    return 4.0 + Math.max(speed, 16) * (0.58 - 0.14 * d);
+    return 3.2 + Math.max(speed, 16) * (0.42 - 0.16 * d);
   }
 
   private spawnRow(z0: number): number {
-    const d = clamp(this.distance / 5000, 0, 1);
+    const d = clamp(this.distance / DIFF_DIST, 0, 1);
     this.rows++;
     const b = this.biomeAt(z0);
     if (!this.forced && b.id !== this.lastZone) {
@@ -2095,38 +2226,38 @@ export class Game {
 
     const W: Record<string, number> = {
       coins: 0.65 - d * 0.2,
-      low: 1.5,
-      over: 1.3,
-      train: 11 + d * 4,
+      low: 4.5,
+      over: 4,
+      train: 14 + d * 5,
       trainwall: d > 0.02 ? 3.8 + d * 1.4 : 1.0,
       convoy: 8.5 + d * 3,
       station: d > 0.02 ? 6.5 + d * 3 : 2.0,
-      combo: 0.8 + d,
-      seq: d > 0.15 ? 1 : 0,
+      combo: 3.5 + d * 3,
+      seq: d > 0.08 ? 2.5 + d * 2 : 0,
       oncoming: 35 + d * 10,
       express: d > 0.01 ? 30 + d * 8 : 5,
       crawler: 22,
-      traffic: 32 + d * 8,
+      traffic: 24 + d * 8,
       switcher: d > 0.02 ? 14 + d * 5 : 0,
       avalanche: d > 0.03 ? 6 : 0,
       skyfall: d > 0.01 ? 8.5 + d * 4 : 3.2,
       meteor: d > 0.02 ? 6.0 + d * 3 : 1.5,
       pole: d > 0.05 ? 3.5 : 0,
       crumble: d > 0.03 ? 3.5 : 0,
-      barrels: d > 0.01 ? 1.1 : 0,
+      barrels: d > 0.01 ? 2.5 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
-      block: 1.6,
-      pit: d > 0.02 ? 1.2 : 0.4,
-      laser: d > 0.05 ? 1.1 : 0,
+      block: 6 + d * 2,
+      pit: d > 0.02 ? 2.2 : 0.6,
+      laser: d > 0.05 ? 2.2 : 0,
       swing: d > 0.12 ? 0.7 : 0,
       vent: d > 0.04 ? 0.7 : 0,
       drop: d > 0.04 ? 2.4 : 0.8,
       tunnel: 0.9,
-      vehicles: 1.6,
-      crates: 1.4,
-      jersey: d > 0.01 ? 1.0 : 0.5,
-      beam: 1.4,
+      vehicles: 3,
+      crates: 3,
+      jersey: d > 0.01 ? 2.5 : 1,
+      beam: 3,
       handcar: d > 0.03 ? 1.0 : 0,
       yard: d > 0.05 ? 1.0 : 0,
       rockslide: d > 0.02 ? 5 + d * 2 : 0,
@@ -2137,6 +2268,7 @@ export class Game {
       drone: d > 0.02 ? 4.0 + d * 2.0 : 0.9,
       press: d > 0.04 ? 3.2 + d * 1.8 : 0,
       arc: d > 0.02 ? 3.5 + d * 1.8 : 0.7,
+      crossfire: d > 0.04 ? 4 + d * 4 : 0,
     };
     if (inTun) {
       W.swing = 0;
@@ -2195,6 +2327,7 @@ export class Game {
       W.geyser = 0;
     }
     if (mine || rift) {
+      W.crossfire *= 0.5;
       W.switcher *= 0.5;
       W.pole = 0;
       W.crumble = 0;
@@ -2225,6 +2358,8 @@ export class Game {
     }
     // a tunnel spawned mid-flight would be clipped through on the parachute descent
     if (type === "tunnel" && this.skyMode > 0) type = "coins";
+    this.rowTypes[type] = (this.rowTypes[type] ?? 0) + 1;
+    this.lastRowType = type;
     switch (type) {
       case "low":
         return this.rowLow(z0, d);
@@ -2313,6 +2448,8 @@ export class Game {
         return this.rowPress(z0, d);
       case "arc":
         return this.rowArc(z0, d);
+      case "crossfire":
+        return this.rowCrossfire(z0, d);
       default:
         return this.rowCoins(z0);
     }
@@ -2341,10 +2478,16 @@ export class Game {
         if (this.laneConflicts(l, zNear - len / 2, len, extra)) break;
         this.addTrain(l, zNear, cars, (pal + i) % 6, Math.random() < 0.5, extra, freight);
         used = Math.max(used, delta + len);
-        delta += len + 22 + rnd(16);
+        delta += len + 16 + rnd(12);
       }
     }
     if (!used) return this.rowCoins(z0);
+    // long traffic stretches: the clear lane still asks for jumps / slides every ~25 m
+    if (d > 0.02) for (let z = z0 - 14; z > z0 - used + 6; z -= 22 + rnd(10)) if (Math.random() < 0.5 + d * 0.3) this.sideHazard(free, z, true);
+    if (blocked.length === 1) {
+      const other = others.find((l) => l !== blocked[0]);
+      if (other !== undefined && Math.random() < 0.6) this.sideHazard(other, z0 - 6 - rnd(8), this.heldLane[free]);
+    }
     this.coinLine(free, z0 - 1, z0 - used + 4, 0.9, 2.2);
     if (Math.random() < 0.25) this.maybePickup(free, z0 - 14, 0.4);
     this.safe = free;
@@ -2370,8 +2513,8 @@ export class Game {
     o.st = 0;
     const v = Math.max(this.baseSp, 4);
     const holdDur = ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra);
-    this.holdLane(a, o.arrive!, holdDur);
-    this.holdLane(b, o.arrive!, holdDur);
+    this.holdLane(a, o.arrive!, holdDur, len * 0.5 + 14);
+    this.holdLane(b, o.arrive!, holdDur, len * 0.5 + 14);
     this.coinLine(c, z0, z0 - 24, 0.9, 2.2);
     this.safe = c;
     return 26;
@@ -2419,7 +2562,7 @@ export class Game {
       this.maybePickup(lane, pkZ, 1);
     }
     for (let z = from - 2; z > from - span + 1.5; z -= 2.2) if (!give || Math.abs(z - pkZ) > 2.6) this.addCoin(x, 0.9, z);
-    if (give || d < 0.04 || this.heldLane[lane] || this.laneConflicts(lane, pkZ, 4, 0) || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.15 || Math.random() > 0.55) return;
+    if (give || d < 0.015 || this.heldLane[lane] || this.laneConflicts(lane, pkZ, 4, 0) || this.inTunnelAhead() || span / Math.max(this.speed, 1) < 1.0 || Math.random() > 0.75) return;
     if (Math.random() < 0.6) {
       this.addLow(lane, pkZ);
       this.coinArc(lane, pkZ);
@@ -2557,6 +2700,7 @@ export class Game {
   private rowCoins(z0: number) {
     const n = 6 + rnd(6);
     let lane = this.safe;
+    const lane0 = lane;
     const snake = Math.random() < 0.5;
     const x0 = z0 - 1;
     for (let i = 0; i < n; i++) {
@@ -2566,7 +2710,90 @@ export class Game {
     }
     this.safe = lane;
     this.maybePickup((lane + 1 + rnd(2)) % 3, z0 - 2 - n * 0.95, 0.13);
-    return n * 1.9 + 2;
+    const span = n * 1.9 + 2;
+    this.coinRowHazards(z0, lane0, lane, span);
+    return span;
+  }
+
+  /**
+   * rowCoins() is also the fallback of every row that could not place its hazards (usually because a
+   * moving train holds a lane). Measured over a 3-minute run that was ~half of all rows: long, empty
+   * coin strips. Fill the lanes the coin trail does not use with parked hazards (never inside a
+   * moving-train corridor), and later on ask for a jump / slide on the trail itself.
+   * The coin lane(s) always stay passable, so the row is never a wall.
+   */
+  private coinRowHazards(z0: number, laneA: number, laneB: number, span: number) {
+    if (this.rows <= 2 || this.tut || this.skyMode > 0 || this.power.jet > 0) return;
+    const d = clamp(this.distance / DIFF_DIST, 0, 1);
+    const zc = z0 - span * 0.5;
+    const b = this.biomeAt(zc);
+    // with a train corridor anywhere in this row only passable hazards are used: the coin lane may be the corridor
+    const solidOk = !this.heldLane[laneA] && !this.heldLane[laneB];
+    for (const l of [0, 1, 2]) {
+      if (l === laneA || l === laneB) continue;
+      if (Math.random() > 0.7 + d * 0.25) continue;
+      if (this.heldLane[l]) continue;
+      const r = Math.random();
+      if (r < 0.45 && solidOk && b.blocks.length) {
+        const v = pick(b.blocks);
+        const len = BLOCK_DEFS[v].len;
+        if (this.laneConflicts(l, zc - len / 2, len + 2, 0)) continue;
+        this.addBlock(l, zc + len / 2, v);
+      } else {
+        if (this.laneConflicts(l, zc, 3, 0)) continue;
+        if (r < 0.75) this.addLow(l, zc);
+        else this.addOver(l, zc);
+      }
+    }
+    // lanes swept by a moving train cannot take parked hazards, but they can take more traffic: a follow-up
+    // train at the same closing speed never overlaps its leader. Only while the coin lane is not a corridor,
+    // so there is always one clear lane.
+    if (!this.heldLane[laneA] && !this.heldLane[laneB] && Math.random() < 0.55 + d * 0.35) {
+      for (const l of shuffle([0, 1, 2])) {
+        if (l === laneA || l === laneB || !this.heldLane[l]) continue;
+        let lead: Obstacle | undefined;
+        for (const o of this.obstacles) if (o.kind === "train" && o.lane === l && o.extra > 0 && !o.sw && (!lead || (o.arrive ?? 0) > (lead.arrive ?? 0))) lead = o;
+        if (!lead) continue;
+        const cars = 1 + rnd(2);
+        const len = cars * CAR_LEN;
+        const zNear = this.moverZ(zc + len / 2, lead.extra);
+        if (this.laneConflicts(l, zNear - len / 2, len, lead.extra)) continue;
+        this.addTrain(l, zNear, cars, rnd(6), Math.random() < 0.5, lead.extra, Math.random() < 0.35);
+        break;
+      }
+    }
+    // the coin trail itself: a jumpable barrier / slide beam on the straight part, once the run has warmed up
+    if (d > 0.03 && laneA === laneB && Math.random() < 0.35 + d * 0.3 && !this.heldLane[laneA] && !this.inTunnelAhead()) {
+      const z = z0 - span * 0.3;
+      if (!this.laneConflicts(laneA, z, 3, 0)) {
+        if (Math.random() < 0.6) this.addLow(laneA, z);
+        else this.addOver(laneA, z);
+      }
+    }
+  }
+
+  /**
+   * One extra parked hazard in a lane a moving-train row left empty. `passable` limits it to a jump /
+   * slide obstacle (used on the row's clear lane, which must never become a wall).
+   */
+  private sideHazard(lane: number, z: number, passable: boolean): boolean {
+    if (lane < 0 || lane > 2 || this.heldLane[lane]) return false;
+    const b = this.biomeAt(z);
+    if (!passable && Math.random() < 0.5 && b.blocks.length) {
+      const v = pick(b.blocks);
+      const len = BLOCK_DEFS[v].len;
+      if (this.laneConflicts(lane, z - len / 2, len + 2, 0)) return false;
+      this.addBlock(lane, z, v);
+      return true;
+    }
+    if (this.laneConflicts(lane, z, 3, 0)) return false;
+    if (Math.random() < 0.6 || this.inTunnelAhead()) {
+      this.addLow(lane, z);
+      this.coinArc(lane, z);
+    } else {
+      this.addOver(lane, z);
+    }
+    return true;
   }
 
   private rowLow(z0: number, d: number) {
@@ -2604,6 +2831,17 @@ export class Game {
     for (const l of candidates) {
       const cars = 1 + rnd(4);
       const ramp = Math.random() < 0.55;
+      // a share of the parked trains roll toward the runner instead (more traffic, same lane layout)
+      if (!ramp && Math.random() < 0.3 + d * 0.35) {
+        const extra = 6 + rnd(9);
+        const mLen = Math.min(cars, 3) * CAR_LEN;
+        const zNear = this.moverZ(z0, extra);
+        if (!this.laneConflicts(l, zNear - mLen / 2, mLen, extra)) {
+          this.addTrain(l, zNear, Math.min(cars, 3), (pal + 1 + rnd(5)) % 6, Math.random() < 0.55, extra, freight && Math.random() < 0.85);
+          maxLen = Math.max(maxLen, mLen);
+          continue;
+        }
+      }
       const totalLen = (ramp ? RAMP_LEN : 0) + cars * CAR_LEN;
       if (this.laneConflicts(l, z0 - totalLen / 2, totalLen, 0)) continue;
       let zn = z0;
@@ -2676,7 +2914,7 @@ export class Game {
     const zNear = this.moverZ(z0, extra);
     const { free, others } = this.splitLanes(zNear - CAR_LEN * 1.5, CAR_LEN * 3, extra);
     if (!others.length) return this.rowCoins(z0);
-    const two = d > 0.25 && Math.random() < 0.4;
+    const two = d > 0.08 && Math.random() < 0.35 + d * 0.3;
     const blocked = two ? others : [pick(others)];
     const pal = rnd(6);
     const freight = Math.random() < 0.4;
@@ -2689,9 +2927,43 @@ export class Game {
       placed++;
     }
     if (!placed) return this.rowCoins(z0);
-    this.coinLine(free, z0 - 1, z0 - 18, 0.9, 2.2);
+    if (!two && Math.random() < 0.55 + d * 0.35) {
+      const other = others.find((l) => !blocked.includes(l));
+      if (other !== undefined) this.sideHazard(other, z0 - 4 - rnd(6), this.heldLane[free]);
+    }
+    this.coinLine(free, z0 - 1, z0 - 14, 0.9, 2.2);
     this.safe = free;
-    return 22;
+    // a closing train only occupies its slot for len·v/(v+extra) metres of travel: keep the next row close
+    return 15;
+  }
+
+  /** pincer: trains charge down both outer lanes at once while the middle lane asks for a jump or a slide */
+  private rowCrossfire(z0: number, d: number) {
+    const extra = 16 + rnd(10);
+    const cars = 1 + rnd(2);
+    const len = cars * CAR_LEN;
+    const zNear = this.moverZ(z0 - 4, extra);
+    const outerBlocked = [0, 2].some((l) => this.heldLane[l] || this.laneConflicts(l, zNear - len / 2, len, extra));
+    if (outerBlocked || this.heldLane[1] || this.laneConflicts(1, z0 - 12, 24, 0)) return this.rowMovers(z0, d, Math.random() < 0.5);
+    const pal = rnd(6);
+    this.addTrain(0, zNear, cars, pal, Math.random() < 0.5, extra, Math.random() < 0.3);
+    this.addTrain(2, zNear, cars, (pal + 3) % 6, Math.random() < 0.5, extra, Math.random() < 0.3);
+    const zm = z0 - 6;
+    if (Math.random() < 0.6) {
+      this.addLow(1, zm);
+      this.coinArc(1, zm);
+    } else {
+      this.addOver(1, zm);
+      this.coinLine(1, zm + 3, zm - 3, 0.6, 1.3);
+    }
+    if (d > 0.3 && Math.random() < 0.5) {
+      const z2 = zm - Math.max(11, this.speed * 0.55);
+      this.addLow(1, z2);
+      this.coinArc(1, z2);
+    }
+    this.coinLine(1, z0, zm + 4, 0.9, 2.2);
+    this.safe = 1;
+    return 26;
   }
 
   /** fast "express" or slow "crawler" trains driving at the runner, each lane with its own speed */
@@ -2717,10 +2989,14 @@ export class Game {
       placed++;
     }
     if (!placed) return this.rowCoins(z0);
-    this.coinLine(free, z0 - 1, z0 - 20, 0.9, 2.2);
+    if (placed < 2 && Math.random() < 0.5 + d * 0.35) {
+      const other = others.find((l) => !this.obstacles.some((o) => o.lane === l && o.extra > 0 && o.arrive !== undefined && Math.abs((o.arrive ?? 0) - (this.distance - z0)) < 25));
+      if (other !== undefined) this.sideHazard(other, z0 - 4 - rnd(6), this.heldLane[free]);
+    }
+    this.coinLine(free, z0 - 1, z0 - 16, 0.9, 2.2);
     if (Math.random() < 0.3) this.maybePickup(free, z0 - 12, 0.4);
     this.safe = free;
-    return 22;
+    return fast ? 15 : 18;
   }
 
   /** rolling barrels: jump them */
@@ -3320,7 +3596,11 @@ export class Game {
     this.runTime += dt;
     if (this.reviveRamp < 1) this.reviveRamp = Math.min(1, this.reviveRamp + dt / 1.2);
     // speed builds naturally with every obstacle the runner clears
-    const target = BASE_SPEED + (MAX_SPEED - BASE_SPEED) * (1 - Math.exp(-this.passedCount / 130));
+    // speed builds with every obstacle cleared, but never lags behind the distance curve
+    // (sparse stretches used to keep runs crawling at ~15 m/s for minutes)
+    const kPass = 1 - Math.exp(-this.passedCount / 130);
+    const kDist = 1 - Math.exp(-this.distance / SPEED_DIST);
+    const target = BASE_SPEED + (MAX_SPEED - BASE_SPEED) * Math.max(kPass, kDist);
     this.baseSp += (target - this.baseSp) * (1 - Math.exp(-1.6 * dt));
     const ramp = Math.min(1, this.runTime / 1.6);
     let speed = (this.tut ? 9 : this.baseSp) * (0.25 + 0.75 * ramp * ramp) * (0.4 + 0.6 * this.reviveRamp);
@@ -3374,6 +3654,10 @@ export class Game {
       this.streakT -= dt;
       if (this.streakT <= 0) this.streak = 0;
     }
+    if (this.nearT > 0) {
+      this.nearT -= dt;
+      if (this.nearT <= 0) this.nearChain = 0;
+    }
     if (p.jumpBuf > 0) p.jumpBuf -= dt;
     if (this.toastT > 0) this.toastT -= dt;
 
@@ -3393,11 +3677,12 @@ export class Game {
 
     // spawn
     while (this.cursor > SPAWN_Z) {
-      const d = clamp(this.distance / 5000, 0, 1);
+      const d = clamp(this.distance / DIFF_DIST, 0, 1);
       const gap = this.tut ? 14 : this.rowGap(speed, d);
       const z0 = this.cursor - gap;
       // lanes a moving train is still sweeping when this row arrives stay clear of parked hazards
-      for (let l = 0; l < 3; l++) this.heldLane[l] = this.laneHold[l] > this.distance - z0;
+      const x0 = this.distance - z0;
+      for (let l = 0; l < 3; l++) this.heldLane[l] = this.laneHolds[l].some(([a, b]) => b > x0 && a < x0 + 30);
       // keep the band between rows alive: coins + (later on) a lone jumpable hazard
       if (!this.tut) this.fillGap(this.cursor, gap, d);
       // guaranteed power-up cadence so magnets / boots / keys show up on every run
@@ -3405,7 +3690,9 @@ export class Game {
         this.lastPickupDist = this.distance;
         this.maybePickup(this.safe, this.cursor - 3, 1);
       }
+      this.lastRowType = "special";
       const len = this.tut ? this.spawnTutorialRow(z0) : this.spawnRow(z0);
+      this.rowMeters[this.lastRowType] = (this.rowMeters[this.lastRowType] ?? 0) + len + gap;
       this.cursor = z0 - len;
     }
 
@@ -3980,7 +4267,9 @@ export class Game {
       const dx = Math.abs(p.x - xc);
       if (dx >= o.halfW + hw) {
         // near-miss detection for solid obstacles
-        if ((o.kind === "train" || o.kind === "block") && !o.near && dx < o.halfW + hw + 0.5 && p.y < o.topH - 0.2 && this.inv <= 0) {
+        // oncoming trains thundering past in the neighbouring lane count too: threading traffic is the core thrill
+        const nearW = o.moving && o.kind === "train" ? 1.35 : 0.5;
+        if ((o.kind === "train" || o.kind === "block") && !o.near && dx < o.halfW + hw + nearW && p.y < o.topH - 0.2 && this.inv <= 0) {
           o.near = true;
           this.nearMiss();
         }
@@ -4066,17 +4355,40 @@ export class Game {
     return ground;
   }
 
+  /**
+   * Near misses chain into a "Rail Dance" combo: each one inside the 2.4 s window raises the chain,
+   * pays more and fills Flow faster. Every 3rd link triggers a short bullet-time beat with a FOV punch,
+   * the signature move that makes threading between trains feel earned.
+   */
   private nearMiss() {
     this.stats.near++;
-    this.flowAdd(0.34);
-    const pts = 25 * this.flowLvl;
+    this.nearChain = this.nearT > 0 ? this.nearChain + 1 : 1;
+    this.nearT = 2.4;
+    this.stats.chainMax = Math.max(this.stats.chainMax ?? 0, this.nearChain);
+    const chain = this.nearChain;
+    this.flowAdd(0.34 + Math.min(chain - 1, 5) * 0.08);
+    const pts = 25 * this.flowLvl * Math.min(chain, 8);
     this.scoreF += pts;
     audio.near();
-    if (this.toastT <= 0) {
-      this.toast({ text: "NEAR MISS!", sub: `+${pts}`, color: "#ffd23b" });
-      this.toastT = 0.5;
-    }
     const p = this.player;
+    const beat = chain >= 3 && chain % 3 === 0;
+    if (beat) {
+      this.slowmoT = this.reducedMotion ? 0 : 0.55;
+      this.fovKick = Math.max(this.fovKick, 7);
+      this.coinsF += chain * 2;
+      audio.powerup();
+      this.vibrate(25);
+      this.toast({ text: `RAIL DANCE x${chain}`, sub: `+${pts} · +${chain * 2} coins`, color: "#7dff6a", big: chain >= 6 });
+      this.toastT = 0.9;
+      for (let i = 0; i < 26; i++) {
+        const a = Math.random() * TAU;
+        this.sparks.spawn(p.x, p.y + 0.9, 0, Math.cos(a) * 4, Math.sin(a) * 3 + 1, (Math.random() - 0.5) * 2, 0.6, 0.6, 2.2, 1.4, 2);
+      }
+    } else if (this.toastT <= 0) {
+      this.toast({ text: chain > 1 ? `NEAR MISS x${chain}` : "NEAR MISS!", sub: `+${pts}`, color: "#ffd23b" });
+      this.toastT = 0.5;
+      this.fovKick = Math.max(this.fovKick, 2.5);
+    }
     for (let i = 0; i < 8; i++) this.sparks.spawn(p.x, p.y + 0.8, 0, (Math.random() - 0.5) * 3, Math.random() * 2, (Math.random() - 0.5) * 3, 0.4, 2.0, 1.8, 0.5, 0);
   }
 
@@ -4454,10 +4766,10 @@ export class Game {
         this.stats.power++;
         if (this.shield < 3) {
           this.shield++;
-          this.toast({ text: "🛡 SHIELD UP!", sub: this.shield > 1 ? `${this.shield} shields active` : "Blocks one crash", color: "#35e0ff" });
+          this.toast({ text: "SHIELD UP!", sub: this.shield > 1 ? `${this.shield} shields active` : "Blocks one crash", color: "#35e0ff" });
         } else {
           this.coinsF += 60;
-          this.toast({ text: "🛡 SHIELD FULL", sub: "+60 coins", color: "#35e0ff" });
+          this.toast({ text: "SHIELD FULL", sub: "+60 coins", color: "#35e0ff" });
         }
         break;
       }
@@ -4511,7 +4823,7 @@ export class Game {
         const r: Reward = { kind: "keys", amount: 1, label: "Key", icon: "🔑" };
         this.rewards.push(r);
         this.events.onReward(r);
-        this.toast({ text: "🔑 KEY FOUND", sub: "Use it to continue after a crash", color: "#ffd23b" });
+        this.toast({ text: "KEY FOUND", sub: "Use it to continue after a crash", color: "#ffd23b" });
         break;
       }
     }
@@ -4872,6 +5184,7 @@ export class Game {
     let targetFov = menu ? 38 + portraitK * 12 + (this.state === "menu" ? Math.sin(this.time * 0.4) * 1.2 : 0) : vfov + clamp(this.speed / MAX_SPEED, 0, 1) * 6 + (this.power.jet > 0 ? 5 : 0) + (this.skyMode === 1 ? 14 : 0) + (this.power.rift > 0 ? 4 : 0);
     if (this.state === "rewind" && !menu) targetFov += 10 * Math.sin(Math.PI * rwU);
     if (this.power.hover > 0 && this.state === "playing") targetFov += 3;
+    if (this.state === "playing") targetFov += this.fovKick;
     if (fpsActive) {
       // ---- first person: eyes of the runner
       const wantEye = p.rolling > 0 ? 0.95 : 1.58;
@@ -4988,6 +5301,7 @@ export class Game {
         this.updateCharacters(dt);
         this.updateCamera(dt);
       }
+      this.warmDecor(dt);
       if (this.coinsDirty) {
         this.coinMesh.instanceMatrix.needsUpdate = true;
         this.coinsDirty = false;
@@ -5005,7 +5319,7 @@ export class Game {
 
     const q = QUALITY[this.quality];
     try {
-      if (q.bloom && this.composer) this.composer.render(dt);
+      if (q.bloom && this.composer && this.perfTier < 1) this.composer.render(dt);
       else this.renderer.render(this.scene, this.camera);
     } catch (e) {
       console.error("render error", e);
@@ -5031,10 +5345,22 @@ export class Game {
           const fps = this.perfFrames / this.perfAcc;
           this.perfAcc = 0;
           this.perfFrames = 0;
-          if (fps < 40 && this.dprScale > 0.5) {
-            this.dprScale = Math.max(0.5, this.dprScale - 0.15);
+          const cfgQ = QUALITY[this.quality];
+          if (fps < 40 && this.perfTier < 1 && cfgQ.bloom) {
+            // cheapest big win first: the bloom chain costs 5+ full-screen passes
+            this.perfTier = 1;
+            this.perfGood = 0;
+          } else if (fps < 40 && this.dprScale > 0.6) {
+            this.dprScale = Math.max(0.6, this.dprScale - 0.15);
             this.perfGood = 0;
             this.applyPixelRatio();
+          } else if (fps < 36 && this.perfTier < 2 && cfgQ.shadow > 0) {
+            // still struggling at reduced resolution: drop the shadow pass (re-enabled by picking a quality again)
+            if (++this.perfLow >= 2) {
+              this.perfLow = 0;
+              this.perfTier = 2;
+              this.setShadows(false);
+            }
           } else if (fps > 56) {
             this.perfGood++;
             if (this.perfGood >= 5 && this.dprScale < 1) {
@@ -5107,6 +5433,7 @@ export class Game {
         for (let i = this.obstacles.length - 1; i >= 0; i--) this.releaseObstacle(i);
         for (const c of this.coins) c.alive = false;
         this.laneHold = [0, 0, 0];
+    this.laneHolds = [[], [], []];
         this.heldLane = [false, false, false];
         const z0 = -34;
         const b = this.biomeAt(z0);
@@ -5144,6 +5471,7 @@ export class Game {
           drone: () => this.rowDrone(z0, 0.5),
           press: () => this.rowPress(z0, 0.5),
           arc: () => this.rowArc(z0, 0.5),
+          crossfire: () => this.rowCrossfire(z0, 0.5),
         };
         fn[arg as string]?.();
         break;
@@ -5175,6 +5503,8 @@ export class Game {
       }
       case "pose":
         return this.runner.root.visible;
+      case "rowtypes":
+        return { n: { ...this.rowTypes }, m: { ...this.rowMeters } };
       case "kinds": {
         const m: Record<string, number> = {};
         for (const o of this.obstacles) m[o.kind] = (m[o.kind] ?? 0) + 1;

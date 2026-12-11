@@ -1,3 +1,4 @@
+import { Glyph } from "./Glyph";
 import type { ReactNode } from "react";
 import { RARITY, cardById, cardLevel, nextLevelAt, type Reward } from "../game/meta";
 
@@ -77,7 +78,7 @@ export function CardView({ id, copies, equipped = false, onClick, small = false,
         {r.label}
       </span>
       <span className={small ? "text-3xl" : "text-4xl"} style={{ filter: `drop-shadow(0 0 8px ${r.color})` }}>
-        {have ? c.icon : "❓"}
+        <Glyph e={have ? c.icon : "❓"} />
       </span>
       <span className={`mt-0.5 w-full text-center font-black leading-tight ${small ? "text-[10px]" : "text-xs"}`}>{have ? c.name : "???"}</span>
       {have && <span className={`w-full text-center leading-tight text-white/75 ${small ? "text-[8px]" : "text-[10px]"}`}>{c.desc(lvl)}</span>}
@@ -111,7 +112,7 @@ export function RewardModal({ rewards, title, onClose }: { rewards: Reward[]; ti
               <div key={i} className="reveal flex flex-col items-center gap-1" style={{ animationDelay: `${i * 0.18}s` }}>
                 {card ? <div className="w-[130px]"><CardView id={card.id} copies={1} /></div> : (
                   <div className="flex h-24 w-24 flex-col items-center justify-center rounded-2xl bg-white/10 text-4xl ring-2 ring-yellow-300/60">
-                    {r.icon}
+                    <Glyph e={r.icon} />
                     <span className="mt-1 text-[10px] font-extrabold">{r.label}</span>
                   </div>
                 )}

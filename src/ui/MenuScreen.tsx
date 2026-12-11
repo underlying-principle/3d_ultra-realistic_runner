@@ -23,6 +23,7 @@ import {
   type Reward,
 } from "../game/meta";
 import { CardView, Coin, EyeIcon, GfxIcon, IconBtn, SoundIcon } from "./common";
+import { Glyph } from "./Glyph";
 
 type Tab = "home" | "runners" | "boards" | "cards" | "missions" | "shop";
 
@@ -159,7 +160,7 @@ export default function MenuScreen(p: Props) {
           <div className="flex min-w-0 flex-1 flex-col items-center text-center">
             <div className="title-font text-3xl tracking-wider">{skin.name}</div>
             <div className="text-xs font-extrabold tracking-widest text-yellow-300">{skin.title.toUpperCase()}</div>
-            <div className="mt-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/90">⭐ {skin.perk}</div>
+            <div className="mt-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/90"><Glyph e="⭐" /> {skin.perk}</div>
           </div>
           <button onClick={() => browse(1)} className="btn-glass flex h-11 w-11 items-center justify-center rounded-xl text-2xl font-black active:scale-90" aria-label="Next runner">
             ›
@@ -190,7 +191,7 @@ export default function MenuScreen(p: Props) {
                 className={`relative flex flex-col items-center gap-1 rounded-xl p-2 active:scale-95 ${i === skinView ? "bg-white/20 ring-2 ring-yellow-300" : "bg-white/8"}`}
               >
                 <span className="flex h-9 w-9 items-center justify-center rounded-full text-lg" style={{ background: `linear-gradient(135deg,#${s.hoodie.toString(16).padStart(6, "0")},#${s.accent.toString(16).padStart(6, "0")})` }}>
-                  {own ? "" : "🔒"}
+                  {own ? "" : <Glyph e="🔒" />}
                 </span>
                 <span className="text-[10px] font-black tracking-wide">{s.name}</span>
                 {i === save.skin && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-green-400" />}
@@ -208,7 +209,7 @@ export default function MenuScreen(p: Props) {
     <Sheet title="RIFTBOARDS" onBack={back} landscape={landscape}>
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between rounded-2xl bg-black/30 p-3">
-          <div className="flex items-center gap-2 text-xl font-black">🛹 x{save.boards}</div>
+          <div className="flex items-center gap-2 text-xl font-black"><Glyph e="🛹" /> x{save.boards}</div>
           <div className="text-[11px] font-bold text-white/70">Double-tap the screen while running</div>
         </div>
         {BOARDS.map((b, i) => {
@@ -363,7 +364,7 @@ export default function MenuScreen(p: Props) {
           return (
             <div key={i} className={`rounded-2xl p-3 ${m.done ? "bg-green-600/30 ring-2 ring-green-400/60" : "bg-black/30"}`}>
               <div className="flex items-center gap-2">
-                <span className="text-2xl">{m.done ? "✅" : t.icon}</span>
+                <span className="text-2xl"><Glyph e={m.done ? "✅" : t.icon} /></span>
                 <div className="min-w-0 flex-1 text-sm font-black">{t.text(m.target)}</div>
                 <div className="flex items-center gap-1 text-xs font-black">
                   <Coin /> {m.coins}
@@ -399,7 +400,7 @@ export default function MenuScreen(p: Props) {
               return (
                 <div key={d.day} className={`flex flex-col items-center rounded-xl p-1.5 text-center ${today ? "bg-yellow-400/30 ring-2 ring-yellow-300" : done ? "bg-green-500/25" : "bg-white/8"}`}>
                   <span className="text-[9px] font-black text-white/70">DAY {d.day}</span>
-                  <span className="text-xl">{done ? "✅" : d.icon}</span>
+                  <span className="text-xl"><Glyph e={done ? "✅" : d.icon} /></span>
                   <span className="text-[8px] font-bold leading-tight">{d.label}</span>
                 </div>
               );
@@ -437,9 +438,9 @@ export default function MenuScreen(p: Props) {
     <Sheet title="SHOP" onBack={back} landscape={landscape}>
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-3 gap-2 rounded-2xl bg-black/30 p-2.5 text-center text-sm font-black">
-          <div>🛹 {save.boards}</div>
-          <div>🚀 {save.headstarts}</div>
-          <div>🔑 {save.keys}</div>
+          <div><Glyph e="🛹" /> {save.boards}</div>
+          <div><Glyph e="🚀" /> {save.headstarts}</div>
+          <div><Glyph e="🔑" /> {save.keys}</div>
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           {SHOP.map((it) => (
@@ -449,7 +450,7 @@ export default function MenuScreen(p: Props) {
               disabled={save.coins < it.price}
               className="flex flex-col items-center gap-0.5 rounded-2xl bg-gradient-to-b from-white/15 to-black/30 p-3 text-center ring-1 ring-white/20 active:scale-95 disabled:opacity-50"
             >
-              <span className="text-4xl">{it.icon}</span>
+              <span className="text-4xl"><Glyph e={it.icon} /></span>
               <span className="text-sm font-black">{it.name}</span>
               <span className="text-[10px] font-bold text-white/65">{it.blurb}</span>
               <span className="mt-1 flex items-center gap-1 rounded-full bg-black/40 px-3 py-1 text-sm font-black">
@@ -465,7 +466,7 @@ export default function MenuScreen(p: Props) {
   // ---------------------------------------------------------------- home
   const navBtn = (t: Tab, icon: string, label: string, dot = false) => (
     <button key={t} onClick={() => open(t)} className="btn-glass relative flex flex-1 flex-col items-center gap-0.5 rounded-2xl px-2 py-2 text-[10px] font-black tracking-wider active:scale-95 sm:text-xs">
-      <span className="text-2xl sm:text-3xl">{icon}</span>
+      <span className="text-2xl sm:text-3xl"><Glyph e={icon} /></span>
       {label}
       {dot && <span className="absolute right-1.5 top-1.5 h-3 w-3 animate-ping rounded-full bg-red-500" />}
       {dot && <span className="absolute right-1.5 top-1.5 h-3 w-3 rounded-full bg-red-500" />}
@@ -519,8 +520,8 @@ export default function MenuScreen(p: Props) {
             <Coin />
             <span className="tabular-nums">{save.coins.toLocaleString()}</span>
           </Pill>
-          <Pill className="text-sm sm:text-base">🔑 {save.keys}</Pill>
-          <Pill className="text-sm sm:text-base">🛹 {save.boards}</Pill>
+          <Pill className="text-sm sm:text-base"><Glyph e="🔑" /> {save.keys}</Pill>
+          <Pill className="text-sm sm:text-base"><Glyph e="🛹" /> {save.boards}</Pill>
         </div>
         <div className="flex gap-1.5">
           <button onClick={p.cycleQuality} className="btn-glass flex h-11 items-center gap-1.5 rounded-2xl px-3 text-[10px] font-extrabold tracking-wider sm:h-12 sm:text-xs">
@@ -562,7 +563,7 @@ function PlayBlock({ save, update, play, adBusy, setView, setTod }: Props) {
           }}
           className={`flex flex-1 items-center justify-center gap-2 rounded-2xl px-2 py-2 text-xs font-black active:scale-95 sm:text-sm ${save.useHead && save.headstarts > 0 ? "btn-orange" : "btn-glass"}`}
         >
-          🚀 HEAD START <span className="rounded-full bg-black/40 px-2">x{save.headstarts}</span>
+          <Glyph e="🚀" /> HEAD START <span className="rounded-full bg-black/40 px-2">x{save.headstarts}</span>
         </button>
         <button
           onClick={() => {
@@ -584,16 +585,16 @@ function PlayBlock({ save, update, play, adBusy, setView, setTod }: Props) {
             }}
             className={`flex flex-1 items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[10px] font-black tracking-wide active:scale-95 sm:text-xs ${save.tod === t.id ? "bg-white/25 ring-1 ring-yellow-300" : ""}`}
           >
-            <span>{t.icon}</span>
+            <span><Glyph e={t.icon} /></span>
             {t.label}
           </button>
         ))}
       </div>
       <div className="text-center text-[11px] font-bold tracking-wider text-white/80 sm:text-xs">
-        🏆 BEST {save.best.toLocaleString()} · LV {save.level} · x{scoreMultiplierForLevel(save.level).toFixed(1)}
+        <Glyph e="🏆" /> BEST {save.best.toLocaleString()} · LV {save.level} · x{scoreMultiplierForLevel(save.level).toFixed(1)}
       </div>
       <div className="text-center text-[10px] font-bold tracking-wider text-white/55 sm:text-[11px]">
-        🏃 {save.totalRuns.toLocaleString()} RUNS · 📏 {(save.totalDistance / 1000).toFixed(1)} KM · 🪙 {save.totalCoinsCollected.toLocaleString()} SHARDS
+        <Glyph e="🏃" /> {save.totalRuns.toLocaleString()} RUNS · <Glyph e="📏" /> {(save.totalDistance / 1000).toFixed(1)} KM · <Glyph e="🪙" /> {save.totalCoinsCollected.toLocaleString()} SHARDS
       </div>
     </>
   );

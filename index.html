@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Playgama Bridge SDK: first script in <head>, loaded synchronously (required step 2). -->
+    <script src="https://bridge.playgama.com/v2/stable/playgama-bridge.js"></script>
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
@@ -9,33 +11,11 @@
     <meta name="theme-color" content="#0b1020" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%9A%86%3C/text%3E%3C/svg%3E" />
-    <title>Rail Runner 3D — Dimension Break</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='10' y='6' width='44' height='44' rx='10' fill='%2335e0ff'/%3E%3Crect x='17' y='13' width='30' height='16' rx='3' fill='%230b1020'/%3E%3Ccircle cx='22' cy='40' r='4' fill='%230b1020'/%3E%3Ccircle cx='42' cy='40' r='4' fill='%230b1020'/%3E%3Cpath d='M14 58l8-8M50 58l-8-8' stroke='%23ffb52b' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <title>Rail Runner 3D</title>
     <style>
       html, body { background: #0b1020; margin: 0; }
     </style>
-    <script>
-      // Playgama Bridge SDK (the only external script allowed by Playgama).
-      // v2 per https://wiki.playgama.com/playgama/bridge-sdk/setup.md, with a v1
-      // fallback for environments that cache the old bundle. Skipped for local / file previews.
-      (function () {
-        try {
-          var ctx = [location.hostname, document.referrer, location.search, (location.ancestorOrigins && Array.prototype.join.call(location.ancestorOrigins, ",")) || ""].join(" ").toLowerCase();
-          if (location.protocol === "file:" || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
-          var load = function (src, next) {
-            var s = document.createElement("script");
-            s.src = src;
-            s.onerror = function () {
-              if (next) next();
-            };
-            document.head.appendChild(s);
-          };
-          load("https://bridge.playgama.com/v2/stable/playgama-bridge.js", function () {
-            load("https://bridge.playgama.com/v1/stable/playgama-bridge.js");
-          });
-        } catch (e) {}
-      })();
-    </script>
   </head>
   <body>
     <div id="root"></div>

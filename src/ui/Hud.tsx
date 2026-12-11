@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import type { HudData, TutorialInfo, ViewMode } from "../game/Game";
+import { platformDeviceType, isTouchDevice } from "../game/platform";
 import { Coin, EyeIcon, IconBtn, PauseIcon } from "./common";
+import { Glyph } from "./Glyph";
 
 function useIsCoarse() {
-  const [coarse, setCoarse] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true);
+  const [coarse, setCoarse] = useState(() => typeof window !== "undefined" && isTouchDevice());
   useEffect(() => {
+    // Playgama 1.5.4: the control scheme follows bridge.device.type when the platform reports it
+    if (platformDeviceType()) return;
     const mq = window.matchMedia?.("(pointer: coarse)");
     const onMq = () => setCoarse(mq.matches);
     const onTouch = () => setCoarse(true);
@@ -76,13 +80,13 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
             <span className="mt-1 text-[11px] font-extrabold tracking-widest text-white/80 drop-shadow">BEST {Math.max(hud.best, best).toLocaleString()}</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest">📍 {hud.zone}</span>
+            <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest"><Glyph e="📍" /> {hud.zone}</span>
             <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[10px] font-black tracking-widest">
-              {TOD_ICON[hud.todLabel]} {hud.todLabel}
+              <Glyph e={TOD_ICON[hud.todLabel] ?? "☀"} /> {hud.todLabel}
             </span>
             {hud.edgeFall && playing && (
               <span className="rounded-full bg-fuchsia-700/80 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-white ring-1 ring-fuchsia-300/60">
-                ⚠️ VOID EDGE
+                <Glyph e="⚠" /> VOID EDGE
               </span>
             )}
           </div>
@@ -115,7 +119,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
               <div className="flex-1">
                 <div className="text-[10px] font-extrabold tracking-wider">
                   {p.label}
-                  {p.key === "hover" && hud.hoverHits > 0 ? ` · 🛡️ x${hud.hoverHits}` : ""}
+                  {p.key === "hover" && hud.hoverHits > 0 ? <> · <Glyph e="🛡" /> x{hud.hoverHits}</> : ""}
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-white/20">
                   <div className="h-full rounded-full" style={{ width: `${Math.max(0, v) * 100}%`, background: p.color }} />
@@ -125,7 +129,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
           );
         })}
         {hud.shield > 0 && (
-          <div className="flex w-44 items-center gap-2 rounded-full bg-cyan-500/25 px-2 py-1 text-[11px] font-black tracking-wider ring-1 ring-cyan-300/60">🛡️ SHIELD x{hud.shield}</div>
+          <div className="flex w-44 items-center gap-2 rounded-full bg-cyan-500/25 px-2 py-1 text-[11px] font-black tracking-wider ring-1 ring-cyan-300/60"><Glyph e="🛡" /> SHIELD x{hud.shield}</div>
         )}
       </div>
 
@@ -177,7 +181,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
       {playing && hud.dive <= 0 && hud.jet <= 0 && hud.chute <= 0 && (
         <div className="pointer-events-auto absolute bottom-[calc(7%+88px)] right-3 sm:bottom-[calc(8%+88px)]">
           <button onClick={onFly} aria-label="Sky flight" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "fly" ? "ring-ping btn-orange pulse" : hud.sky > 0 ? "btn-orange" : "btn-glass opacity-60"}`}>
-            ✈️
+            <Glyph e="✈" />
             <span className="-mt-1 text-[10px] font-black">x{hud.sky}{!coarse ? " · F" : ""}</span>
           </button>
         </div>
@@ -187,7 +191,7 @@ export default function Hud({ hud, best, paused, dying, view, boards, toasts, tu
       {!hoverOn && playing && hud.jet <= 0 && (
         <div className="pointer-events-auto absolute bottom-[7%] right-3 sm:bottom-[8%]">
           <button onClick={onHover} aria-label="Riftboard" className={`relative flex h-[72px] w-[72px] flex-col items-center justify-center rounded-full text-3xl active:scale-90 ${tutorial?.kind === "hover" ? "ring-ping " : ""}${boards > 0 || tutorial ? "btn-blue pulse" : "btn-glass opacity-70"}`}>
-            🛹
+            <Glyph e="🛹" />
             <span className="-mt-1 text-[10px] font-black">{tutorial ? "FREE" : `x${boards}`}{!coarse ? " · H" : ""}</span>
           </button>
         </div>
@@ -216,7 +220,7 @@ function TutorialCard({ t, coarse, onSkip }: { t: TutorialInfo; coarse: boolean;
       <div className="pointer-events-none absolute inset-x-0 top-[27%] flex flex-col items-center gap-2 px-3 fade-in">
         <div className="panel flex w-[min(92vw,460px)] items-center gap-4 rounded-3xl px-4 py-3">
           <div className="flex h-16 w-16 flex-none items-center justify-center rounded-2xl bg-white/10 text-4xl">
-            <span style={g.anim ? { animation: g.anim } : undefined}>{g.icon}</span>
+            <span style={g.anim ? { animation: g.anim } : undefined}><Glyph e={g.icon} /></span>
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex items-center justify-between gap-2">

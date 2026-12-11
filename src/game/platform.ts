@@ -115,46 +115,62 @@ function sanitizeSave(raw: Partial<SaveData>): SaveData {
 }
 
 let bridgeReady = false;
-let lateInitAttached = false;
 let pendingSavePayload: string | null = null;
 let saveDebounce: number | undefined;
+let initPromise: Promise<void> | null = null;
+const lateReady: Array<() => void> = [];
 
 function bridge(): any | null {
   return bridgeReady ? window.bridge ?? null : null;
 }
 
-export async function initPlatform(onLateReady?: () => void): Promise<void> {
-  try {
-    const b = window.bridge;
-    if (!b || typeof b.initialize !== "function") return;
-    const initP = Promise.resolve(b.initialize());
-    let timedOut = false;
-    await Promise.race([
-      initP.then(() => {
-        bridgeReady = true;
-      }),
-      new Promise<void>((res) =>
-        setTimeout(() => {
-          timedOut = true;
-          res();
-        }, 4000)
-      ),
-    ]);
-    if (timedOut && !lateInitAttached) {
-      lateInitAttached = true;
-      initP.then(
-        () => {
+/** true when the Playgama Bridge is initialised (saves then go through bridge.storage only) */
+export function hasBridge(): boolean {
+  return !!bridge();
+}
+
+/**
+ * Playgama required step 2: the SDK script is the first, synchronous <script> in index.html and
+ * initialize() finishes before the game loads or draws anything. main.tsx awaits this before React
+ * mounts; later callers get the same promise. A slow portal (> 6 s) does not block the game forever:
+ * it starts with local defaults and `onLateReady` callbacks run once the Bridge does come up.
+ */
+export function initPlatform(onLateReady?: () => void): Promise<void> {
+  if (onLateReady && !bridgeReady) lateReady.push(onLateReady);
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    try {
+      const b = window.bridge;
+      if (!b || typeof b.initialize !== "function") return;
+      const initP = Promise.resolve(b.initialize());
+      let timedOut = false;
+      await Promise.race([
+        initP.then(() => {
           bridgeReady = true;
-          onLateReady?.();
-        },
-        () => {
-          bridgeReady = false;
-        }
-      );
+        }),
+        new Promise<void>((res) =>
+          setTimeout(() => {
+            timedOut = true;
+            res();
+          }, 6000)
+        ),
+      ]);
+      if (timedOut) {
+        initP.then(
+          () => {
+            bridgeReady = true;
+            for (const f of lateReady.splice(0)) f();
+          },
+          () => {
+            bridgeReady = false;
+          }
+        );
+      }
+    } catch {
+      bridgeReady = false;
     }
-  } catch {
-    bridgeReady = false;
-  }
+  })();
+  return initPromise;
 }
 
 /** report asset-loading progress to the platform UI (Playgama required step) */
@@ -167,6 +183,9 @@ export function setLoadingProgress(pct: number) {
 }
 
 export function loadSave(): SaveData {
+  // Playgama 3.2.1: on the portal progress lives only in bridge.storage (see loadRemoteSave);
+  // localStorage is used solely when the game runs without the Bridge (local dev / file preview)
+  if (window.bridge) return defaultSave();
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) return sanitizeSave(JSON.parse(raw) as Partial<SaveData>);
@@ -219,13 +238,14 @@ export async function loadRemoteSave(local: SaveData): Promise<SaveData> {
   const b = bridge();
   if (!b?.storage) return local;
   try {
-    const remote = await Promise.race([
-      b.storage.get(KEY),
-      new Promise((res) => setTimeout(() => res(null), 2500)),
+    // one storage.get([...]) call for every key at startup (required step 4)
+    const res = await Promise.race([
+      Promise.resolve(b.storage.get([KEY])),
+      new Promise((r) => setTimeout(() => r(null), 3000)),
     ]);
-    if (typeof remote === "string" && remote.length > 2) {
-      return mergeSaves(local, JSON.parse(remote) as SaveData);
-    }
+    const remote = Array.isArray(res) ? res[0] : res;
+    const parsed = typeof remote === "string" ? (remote.length > 2 ? JSON.parse(remote) : null) : remote && typeof remote === "object" ? remote : null;
+    if (parsed) return mergeSaves(local, parsed as SaveData);
   } catch {
     /* ignore */
   }
@@ -243,7 +263,7 @@ export function flushSave() {
   const st = bridge()?.storage;
   if (st?.set) {
     try {
-      Promise.resolve(st.set(KEY, payload)).catch(() => {
+      Promise.resolve(st.set([KEY], [payload])).catch(() => {
         /* ignore */
       });
     } catch {
@@ -255,15 +275,18 @@ export function flushSave() {
 export function persistSave(data: SaveData) {
   const stamped: SaveData = { ...data, updatedAt: Date.now() };
   const raw = JSON.stringify(stamped);
+  if (bridge()?.storage) {
+    // Bridge only (no localStorage on the portal); bursts of changes coalesce into one write
+    pendingSavePayload = raw;
+    if (saveDebounce !== undefined) window.clearTimeout(saveDebounce);
+    saveDebounce = window.setTimeout(flushSave, 1500);
+    return;
+  }
+  if (window.bridge) return; // Bridge present but not initialised yet: never bypass it
   try {
     localStorage.setItem(KEY, raw);
   } catch {
     /* ignore */
-  }
-  if (bridge()?.storage) {
-    pendingSavePayload = raw;
-    if (saveDebounce !== undefined) window.clearTimeout(saveDebounce);
-    saveDebounce = window.setTimeout(flushSave, 400);
   }
 }
 
@@ -300,6 +323,32 @@ function sendPlatformMessage(msg: string) {
   } catch {
     /* ignore */
   }
+}
+
+/** bridge.device.type ("mobile" | "tablet" | "desktop" | "tv") once the Bridge is initialised, else null */
+export function platformDeviceType(): string | null {
+  try {
+    const t = bridge()?.device?.type;
+    return typeof t === "string" && t ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/** touch controls / touch hints: the platform's device type first, the pointer media query outside the portal */
+export function isTouchDevice(): boolean {
+  const t = platformDeviceType();
+  if (t) return t === "mobile" || t === "tablet";
+  try {
+    return window.matchMedia?.("(pointer: coarse)").matches === true;
+  } catch {
+    return false;
+  }
+}
+
+/** a notable moment (new personal best): relayed to platforms that track it */
+export function gotAchievement() {
+  sendPlatformMessage("player_got_achievement");
 }
 
 export function rewardedSupported(): boolean {

@@ -177,6 +177,14 @@ const CULL_MOVER = SPAWN_Z - 1100;
 const DRAW_Z = SPAWN_Z - 200;
 /** a moving train visibly sweeps its lane up to this far ahead, so nothing may stand in that corridor */
 const CORRIDOR = 260;
+/**
+ * Train cadence (Subway-Surfers density). The runner may never cross more than this many metres of
+ * track without a train in the corridor; the cap tightens as the run goes on, so the line gets busier.
+ * Rows are spawned ~215 m ahead in ~10-16 m steps, so the cap must stay ABOVE the row pitch - if it
+ * drops below it the watchdog fires on every single row and the weight table never gets a turn.
+ */
+const TRAIN_GAP_MAX = 34;
+const TRAIN_GAP_MIN = 16;
 const BASE_SPEED = 11;
 const MAX_SPEED = 38;
 const REWIND_T = 1.5;
@@ -207,6 +215,13 @@ const POWER_TIME: Record<PK, number> = { magnet: 10, jet: 7, x2: 12, boots: 10, 
 const AIR_PICKUPS: PickupKind[] = ["magnet", "x2", "boots", "hover", "shield", "key", "box"];
 
 const laneX = (l: number) => (l - 1) * LANE_W;
+/**
+ * Which lane stays open for the next row. Mostly sticky: a lane that is already the runner's lane
+ * tends to stay open, so the two other lanes can chain trains back-to-back instead of the open lane
+ * hopping every row (which spread the traffic thin and left long bare stretches).
+ */
+const openLaneNext = (safe: number, stick: number) =>
+  Math.random() < stick ? safe : clamp(safe + (Math.random() < 0.5 ? -1 : 1), 0, 2);
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const rnd = (n: number) => Math.floor(Math.random() * n);
 const pick = <T,>(a: T[]): T => a[rnd(a.length)];
@@ -219,6 +234,22 @@ const shuffle = <T,>(a: T[]): T[] => {
 };
 
 type ObKind = "train" | "ramp" | "low" | "over" | "block" | "pit" | "laser" | "swing" | "vent" | "portal" | "tunnel" | "gate" | "saw" | "bomb" | "drone" | "press" | "arc";
+
+/** row kinds that put a train on the track (used by the cadence watchdog) */
+const TRAIN_ROWS = new Set([
+  "train",
+  "trainwall",
+  "climb",
+  "convoy",
+  "station",
+  "oncoming",
+  "express",
+  "crawler",
+  "traffic",
+  "switcher",
+  "freightroll",
+  "crossfire",
+]);
 
 interface Obstacle {
   kind: ObKind;
@@ -399,6 +430,14 @@ export class Game {
   private laneHolds: Array<Array<[number, number]>> = [[], [], []];
   /** lanes reserved at the row currently being spawned */
   private heldLane = [false, false, false];
+  /**
+   * Absolute player-travel distance up to which a train already fills the corridor ahead
+   * (near edge of the last train we parked + its length). Drives the train-cadence watchdog in
+   * spawnRow(): a row is forced to be a train row whenever the track ahead has gone empty.
+   */
+  private trainReach = 0;
+  /** bumped by addTrain(): lets a forced row tell whether the pattern it ran actually placed a train */
+  private trainSeq = 0;
   private riftCoins = 0;
   private diveLaid = 0;
   private diveIdx = 0;
@@ -1441,6 +1480,7 @@ export class Game {
     this.laneHold = [0, 0, 0];
     this.laneHolds = [[], [], []];
     this.heldLane = [false, false, false];
+    this.trainReach = 0;
     this.riftCoins = 0;
     this.tunnelEnd = 0;
     this.tunnelK = 0;
@@ -1475,6 +1515,12 @@ export class Game {
     if (this.chunks.some((c) => c.biome !== "city" || !c.variant)) this.populateAllChunks();
     this.setWeather("none");
     this.setState("playing");
+    // open with a train already in frame: the first thing the runner sees is the line they will
+    // be threading, not an empty track (this is also the first link of the cadence chain)
+    if (!opts.tutorial && !opts.head) {
+      const l = Math.random() < 0.5 ? 0 : 2;
+      this.addTrain(l, -62, 3, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.4);
+    }
     audio.muffle(false);
     audio.startMusic();
     this.emitHud(true);
@@ -1569,6 +1615,9 @@ export class Game {
     this.laneHold = [0, 0, 0];
     this.laneHolds = [[], [], []];
     this.heldLane = [false, false, false];
+    // every train ahead was just released, so the corridor is empty again: without this the cadence
+    // watchdog kept believing a train still covered the next ~200 m and let the track go bare
+    this.trainReach = 0;
     for (let i = 0; i < MAX_COINS; i++) {
       if (this.coins[i].alive) {
         this.coins[i].alive = false;
@@ -1607,6 +1656,13 @@ export class Game {
     }
     this.cursor = -46;
     this.tunnelEnd = 0;
+    // the trains that reserved these corridors are gone with the old dimension: drop their holds or
+    // every train row spawned after the portal finds all three lanes "busy" and falls back to coins
+    this.laneHold = [0, 0, 0];
+    this.laneHolds = [[], [], []];
+    this.heldLane = [false, false, false];
+    // the warp emptied the track: restart the train cadence from the runner's position
+    this.trainReach = this.distance;
     this.inv = Math.max(this.inv, 1.3);
     this.addShake(0.8);
     this.flashScreen(flash);
@@ -1929,12 +1985,17 @@ export class Game {
     if (kind === "train") mesh.rotation.y = 0;
     const o: Obstacle = { kind, lane, z, len, halfW, mesh, key, hit: false, extra, moving: extra > 0, warned: false, topH, data, phase: Math.random() * 6, near: false, label: "", drop: null, passed: false, parts: {} };
     if (extra > 0) {
-      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear until tail+corridor exit.
-      // z is negative (ahead), so the arrival sits |z|·v/(v+extra) metres of player-travel in the future.
+      // spawned by moverZ(): remember when this slot arrives, then keep the lane clear for exactly
+      // the window the train sweeps. A closing train covers ground (v+extra)/v times faster than the
+      // runner, so it sweeps the whole CORRIDOR ahead of it during CORRIDOR/r metres of player travel
+      // BEFORE it arrives - and only its own length after. Reserving metres after the arrival (the
+      // old formula reserved ~190 of them) blocked lanes that were already behind the runner and is
+      // what starved every following row of train lanes.
       const v = Math.max(this.baseSp, 4);
+      const r = (v + extra) / v;
       const arrive = this.distance - (z * v) / (v + extra);
       o.arrive = arrive;
-      this.holdLane(lane, arrive, ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra), len * 0.5 + 14);
+      this.holdLane(lane, arrive, (6 + len * 0.5) / r, (CORRIDOR + len * 0.5) / r);
     }
     this.obstacles.push(o);
     return o;
@@ -2132,6 +2193,18 @@ export class Game {
     } else {
       this.addObstacle("train", lane, zNear - len / 2, len, 1.15, `t${cars}|${pal}|${graf ? 1 : 0}|${head ? 1 : 0}`, () => this.assets.makeTrain(cars, pal, graf, head), extra, TRAIN_TOP);
     }
+    // cadence bookkeeping: extend the contiguous stretch of track that already has a train in it.
+    // A *parked* train stands exactly where the row is, so it always starts a new stretch (the hole
+    // before it is already spawned and cannot be fixed retroactively). A *closing* train is parked
+    // deep and only occupies its slot when it arrives, so it may only extend coverage when its
+    // arrival is contiguous with what we already have - otherwise the corridor would look covered
+    // while the lane is visually empty.
+    const o = this.lastOb();
+    const at = o.arrive !== undefined ? o.arrive : this.distance - zNear;
+    const end = at + len;
+    const gapMax = TRAIN_GAP_MAX - (TRAIN_GAP_MAX - TRAIN_GAP_MIN) * clamp(this.distance / DIFF_DIST, 0, 1);
+    if (end > this.trainReach && (o.arrive === undefined || this.trainReach === 0 || at <= this.trainReach + gapMax)) this.trainReach = end;
+    this.trainSeq++;
     return len;
   }
 
@@ -2212,7 +2285,7 @@ export class Game {
     }
     if (this.skyMode > 0 && this.skyT < 1.8) return 14;
     if (this.power.jet > 0) return this.rowAir(z0);
-    if (this.rows <= 2) return this.rowCoins(z0);
+    if (this.rows <= 1) return this.rowCoins(z0);
     const inTun = this.inTunnelAhead();
     const rift = !!b.isRiftDim;
     const mine = !!b.isUnderground;
@@ -2224,51 +2297,65 @@ export class Game {
       return this.rowPortal(z0);
     }
 
+    // ---- train cadence -------------------------------------------------------------------------
+    // Subway-Surfers rule: there is always a train in the corridor. Rows spawn ~215 m ahead, so the
+    // corridor at *this row's* travel position is `this.distance - z0`. If the last train we placed
+    // ends further back than the (distance-scaled) cap, the track ahead has gone empty and this row
+    // has to be a train row - checked AFTER the weighted pick so the row table keeps its variety.
+    const atRow = this.distance - z0;
+    const gapMax = TRAIN_GAP_MAX - (TRAIN_GAP_MAX - TRAIN_GAP_MIN) * d;
+    const corridorEmpty = atRow - this.trainReach > gapMax;
+
     const W: Record<string, number> = {
-      coins: 0.65 - d * 0.2,
-      low: 4.5,
-      over: 4,
-      train: 14 + d * 5,
-      trainwall: d > 0.02 ? 3.8 + d * 1.4 : 1.0,
-      convoy: 8.5 + d * 3,
-      station: d > 0.02 ? 6.5 + d * 3 : 2.0,
-      combo: 3.5 + d * 3,
-      seq: d > 0.08 ? 2.5 + d * 2 : 0,
-      oncoming: 35 + d * 10,
-      express: d > 0.01 ? 30 + d * 8 : 5,
-      crawler: 22,
-      traffic: 24 + d * 8,
-      switcher: d > 0.02 ? 14 + d * 5 : 0,
-      avalanche: d > 0.03 ? 6 : 0,
-      skyfall: d > 0.01 ? 8.5 + d * 4 : 3.2,
-      meteor: d > 0.02 ? 6.0 + d * 3 : 1.5,
-      pole: d > 0.05 ? 3.5 : 0,
-      crumble: d > 0.03 ? 3.5 : 0,
-      barrels: d > 0.01 ? 2.5 : 0,
+      coins: 0.1,
+      low: 3.0,
+      over: 2.6,
+      // train-family rows carry the run: they are what the player actually sees, and they get
+      // heavier (and longer) with distance so the line is visibly busier every minute
+      train: 40 + d * 24,
+      trainwall: 11 + d * 11,
+      climb: 10 + d * 5,
+      convoy: 19 + d * 10,
+      station: 14 + d * 8,
+      combo: 3.0,
+      seq: d > 0.08 ? 2.2 : 0,
+      // closing-train rows park their trains deep and reserve their lane for the whole sweep, so a
+      // diet of them starves the parked-train rows of lanes: kept rarer than the parked family
+      oncoming: 5,
+      express: d > 0.01 ? 4 : 3,
+      crawler: 3,
+      traffic: 3,
+      switcher: d > 0.02 ? 2 : 0,
+      avalanche: d > 0.03 ? 5 : 0,
+      skyfall: d > 0.01 ? 7 + d * 3 : 3.0,
+      meteor: d > 0.02 ? 5.0 + d * 2 : 1.4,
+      pole: d > 0.05 ? 3.0 : 0,
+      crumble: d > 0.03 ? 3.0 : 0,
+      barrels: d > 0.01 ? 2.2 : 0,
       gate: d > 0.03 ? 0.8 : 0,
       sweeper: d > 0.06 ? 0.8 : 0,
-      block: 6 + d * 2,
-      pit: d > 0.02 ? 2.2 : 0.6,
-      laser: d > 0.05 ? 2.2 : 0,
+      block: 5 + d * 2,
+      pit: d > 0.02 ? 2.0 : 0.6,
+      laser: d > 0.05 ? 2.0 : 0,
       swing: d > 0.12 ? 0.7 : 0,
       vent: d > 0.04 ? 0.7 : 0,
-      drop: d > 0.04 ? 2.4 : 0.8,
+      drop: d > 0.04 ? 2.2 : 0.8,
       tunnel: 0.9,
-      vehicles: 3,
-      crates: 3,
-      jersey: d > 0.01 ? 2.5 : 1,
-      beam: 3,
+      vehicles: 2.6,
+      crates: 2.6,
+      jersey: d > 0.01 ? 2.2 : 1,
+      beam: 2.6,
       handcar: d > 0.03 ? 1.0 : 0,
       yard: d > 0.05 ? 1.0 : 0,
-      rockslide: d > 0.02 ? 5 + d * 2 : 0,
-      geyser: d > 0.04 ? 3.5 : 0,
-      freightroll: d > 0.02 ? 10 + d * 4 : 0,
-      saw: d > 0.02 ? 4.2 + d * 2.2 : 1.0,
-      bomb: d > 0.02 ? 3.8 + d * 2.0 : 0.9,
-      drone: d > 0.02 ? 4.0 + d * 2.0 : 0.9,
-      press: d > 0.04 ? 3.2 + d * 1.8 : 0,
-      arc: d > 0.02 ? 3.5 + d * 1.8 : 0.7,
-      crossfire: d > 0.04 ? 4 + d * 4 : 0,
+      rockslide: d > 0.02 ? 4.5 + d * 2 : 0,
+      geyser: d > 0.04 ? 3.0 : 0,
+      freightroll: d > 0.02 ? 3 : 0,
+      saw: d > 0.02 ? 3.6 + d * 2.0 : 1.0,
+      bomb: d > 0.02 ? 3.2 + d * 1.8 : 0.9,
+      drone: d > 0.02 ? 3.4 + d * 1.8 : 0.9,
+      press: d > 0.04 ? 2.8 + d * 1.6 : 0,
+      arc: d > 0.02 ? 3.0 + d * 1.6 : 0.7,
+      crossfire: d > 0.04 ? 2 : 0,
     };
     if (inTun) {
       W.swing = 0;
@@ -2358,6 +2445,12 @@ export class Game {
     }
     // a tunnel spawned mid-flight would be clipped through on the parachute descent
     if (type === "tunnel" && this.skyMode > 0) type = "coins";
+    // an empty corridor outranks the draw: swap a non-train row for a guaranteed train row
+    if (corridorEmpty && !TRAIN_ROWS.has(type)) {
+      this.rowTypes.trainRequired = (this.rowTypes.trainRequired ?? 0) + 1;
+      this.lastRowType = "trainRequired";
+      return this.rowTrainForced(z0, d);
+    }
     this.rowTypes[type] = (this.rowTypes[type] ?? 0) + 1;
     this.lastRowType = type;
     switch (type) {
@@ -2369,6 +2462,8 @@ export class Game {
         return this.rowTrain(z0, d);
       case "trainwall":
         return this.rowTrainWall(z0);
+      case "climb":
+        return this.rowClimb(z0, d);
       case "convoy": {
         const l1 = this.rowTrain(z0, d);
         const l2 = this.rowTrain(z0 - l1 - 5, d);
@@ -2472,7 +2567,7 @@ export class Game {
       const extra = 14 + rnd(26); // one speed per lane, so the waves of a lane never overtake each other
       let delta = 2 + rnd(8);
       for (let i = 0; i < waves; i++) {
-        const cars = 1 + rnd(3);
+        const cars = 2 + rnd(3);
         const len = cars * CAR_LEN;
         const zNear = this.moverZ(z0 - delta, extra);
         if (this.laneConflicts(l, zNear - len / 2, len, extra)) break;
@@ -2512,9 +2607,9 @@ export class Game {
     o.sw = { from: a, to: b, t: 0 };
     o.st = 0;
     const v = Math.max(this.baseSp, 4);
-    const holdDur = ((len * 0.5 + 10) * v) / (v + extra) + (CORRIDOR * extra) / (v + extra);
-    this.holdLane(a, o.arrive!, holdDur, len * 0.5 + 14);
-    this.holdLane(b, o.arrive!, holdDur, len * 0.5 + 14);
+    const r = (v + extra) / v;
+    this.holdLane(a, o.arrive!, (6 + len * 0.5) / r, (CORRIDOR + len * 0.5) / r);
+    this.holdLane(b, o.arrive!, (6 + len * 0.5) / r, (CORRIDOR + len * 0.5) / r);
     this.coinLine(c, z0, z0 - 24, 0.9, 2.2);
     this.safe = c;
     return 26;
@@ -2819,17 +2914,115 @@ export class Game {
     return 7;
   }
 
+  /**
+   * Cadence row: the track ahead has gone empty, so this row must put a train in it. Picks from the
+   * whole train family so the forced link still varies, and falls back to the plain
+   * `rowTrainRequired` filler when the chosen pattern could not place one.
+   */
+  private rowTrainForced(z0: number, d: number): number {
+    const before = this.trainSeq;
+    const r = Math.random();
+    let len: number;
+    if (r < 0.34) len = this.rowTrain(z0, d);
+    else if (r < 0.5) len = this.rowClimb(z0, d);
+    else if (r < 0.63) len = this.rowTrainWall(z0);
+    else if (r < 0.8) len = this.rowStation(z0, d);
+    else len = this.rowTrainRequired(z0, d);
+    // rowTrain / rowStation / rowClimb can degrade to a coin strip when every lane is busy: top the
+    // row up with the plain filler so a cadence row always leaves a train behind
+    if (this.trainSeq === before) len = Math.max(len, this.rowTrainRequired(z0, d));
+    return len;
+  }
+
+  /**
+   * Train-cadence filler: the track ahead has gone `gapMax` metres without a train, so this row
+   * always parks a real train (2-6 cars, longer later in the run) in a lane the runner can reach in
+   * one lane change, and ramps it often enough that the roof is a legit route. Only degrades to a
+   * coin row when both other lanes are already swept by closing trains - i.e. when the corridor is
+   * not empty at all.
+   */
+  private rowTrainRequired(z0: number, d: number) {
+    const free = openLaneNext(this.safe, 0.65);
+    const lanes = shuffle([0, 1, 2].filter((l) => l !== free));
+    const cars = 3 + rnd(2 + Math.round(d * 3));
+    const pal = rnd(6);
+    const freight = Math.random() < 0.4;
+    // later in the run both spare lanes take a train far more often: the line gets busier
+    const want = Math.random() < 0.5 + d * 0.45 ? 2 : 1;
+    let placed = 0;
+    let maxLen = 0;
+    const done: number[] = [];
+    // first pass honours the coarse per-lane holds; a second pass falls back to the precise
+    // per-obstacle test so one stale hold can never leave the corridor bare
+    for (let pass = 0; pass < 2 && placed < want; pass++) {
+      for (const l of lanes) {
+        if (pass === 0 && this.heldLane[l]) continue;
+        if (done.includes(l)) continue;
+        const ramp = Math.random() < 0.42;
+        const total = (ramp ? RAMP_LEN : 0) + cars * CAR_LEN;
+        if (this.laneConflicts(l, z0 - total / 2, total, 0)) continue;
+        let zn = z0;
+        if (ramp) {
+          this.addRamp(l, zn);
+          for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, zn - s);
+          zn -= RAMP_LEN;
+        }
+        const len = this.addTrain(l, zn, cars, (pal + placed) % 6, Math.random() < 0.5, 0, freight && Math.random() < 0.85);
+        if (ramp) {
+          for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
+          if (Math.random() < 0.5) this.maybePickup(l, zn - len / 2, 0.4, TRAIN_TOP + 0.95);
+        }
+        maxLen = Math.max(maxLen, total);
+        placed++;
+        done.push(l);
+        if (placed >= want) break;
+      }
+    }
+    if (!placed) return this.rowCoins(z0);
+    this.coinLine(free, z0 - 1, z0 - maxLen + 2, 0.9, 2.2);
+    if (d > 0.06 && maxLen > 16 && !this.heldLane[free] && !this.laneConflicts(free, z0 - maxLen * 0.5, 6, 0)) {
+      const r = Math.random();
+      if (r < 0.3) {
+        this.addLow(free, z0 - maxLen * 0.5);
+        this.coinArc(free, z0 - maxLen * 0.5);
+      } else if (r < 0.45) this.addOver(free, z0 - maxLen * 0.5);
+    }
+    this.safe = free;
+    return maxLen + 3;
+  }
+
+  /** a long train with a ramp in front of it: the clean, guaranteed way up onto the roofs */
+  private rowClimb(z0: number, d: number) {
+    const free = openLaneNext(this.safe, 0.6);
+    const others = shuffle([0, 1, 2].filter((l) => l !== free));
+    const cars = 3 + rnd(3 + Math.round(d * 2));
+    const total = RAMP_LEN + cars * CAR_LEN;
+    for (const l of others) {
+      if (this.heldLane[l] || this.laneConflicts(l, z0 - total / 2, total, 0)) continue;
+      this.addRamp(l, z0);
+      for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, z0 - s);
+      const len = this.addTrain(l, z0 - RAMP_LEN, cars, rnd(6), Math.random() < 0.5, 0, Math.random() < 0.35);
+      for (let z = z0 - RAMP_LEN - 1.5; z > z0 - RAMP_LEN - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
+      this.maybePickup(l, z0 - RAMP_LEN - len * 0.5, 0.45, TRAIN_TOP + 0.95);
+      this.coinLine(free, z0 - 1, z0 - total + 2, 0.9, 2.2);
+      this.safe = free;
+      // extra clearance so the runner is back on the ground before the next row arrives
+      return total + 14;
+    }
+    return this.rowTrainRequired(z0, d);
+  }
+
   private rowTrain(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const free = openLaneNext(this.safe, 0.6);
     const others = [0, 1, 2].filter((l) => l !== free);
-    const two = Math.random() < 0.35 + d * 0.35;
+    const two = Math.random() < 0.45 + d * 0.45;
     const candidates = this.unholdHazard(two ? others : [others[rnd(2)]], free, z0 - 28, 56);
     if (!candidates.length) return this.rowCoins(z0);
     const pal = rnd(6);
     const freight = Math.random() < 0.42;
     let maxLen = 0;
     for (const l of candidates) {
-      const cars = 1 + rnd(4);
+      const cars = 3 + rnd(3 + Math.round(d * 2));
       const ramp = Math.random() < 0.55;
       // a share of the parked trains roll toward the runner instead (more traffic, same lane layout)
       if (!ramp && Math.random() < 0.3 + d * 0.35) {
@@ -2878,35 +3071,36 @@ export class Game {
     return maxLen + 3;
   }
 
-  /** all three lanes covered by trains: climb the ramp lane and surf the roofs */
+  /**
+   * The wall: all three lanes blocked by trains whose faces line up flush, so there is no gap to
+   * thread and no way through on the ground. A ramp sits in the lane the coin trail leads to (one
+   * lane change at most), and a jump peaks at ~2.1 m against a 3.3 m roof, so the ONLY way past is
+   * up the ramp and over the roofs.
+   */
   private rowTrainWall(z0: number) {
-    const cars = 2 + rnd(3);
-    const spanLen = RAMP_LEN + (cars + 1) * CAR_LEN + 6;
+    const cars = 4 + rnd(3); // 40-70 m of roof to surf
+    const spanLen = RAMP_LEN + cars * CAR_LEN + 8;
     if ([0, 1, 2].some((l) => this.heldLane[l] || this.laneConflicts(l, z0 - spanLen / 2, spanLen, 0))) {
-      return this.rowTrain(z0, 0.5);
+      return this.rowTrainRequired(z0, 0.5);
     }
-    const rampLane = rnd(3);
+    // ramp lane: the coin lane, or exactly one lane to the side - never a two-lane dash into a wall
+    const rampLane = openLaneNext(this.safe, 0.7);
     const pal = rnd(6);
-    const freight = Math.random() < 0.4;
-    let maxLen = 0;
+    const freight = Math.random() < 0.35;
     for (let l = 0; l < 3; l++) {
-      let zn = z0 - (l === rampLane ? 0 : 2 + rnd(5));
-      let used = 0;
+      let zn = z0;
       if (l === rampLane) {
         this.addRamp(l, zn);
         for (let s = 1.2; s < RAMP_LEN - 0.5; s += 1.6) this.addCoin(laneX(l), 0.9 + (TRAIN_TOP * s) / RAMP_LEN, zn - s);
         zn -= RAMP_LEN;
-        used += RAMP_LEN;
       }
-      const c = cars + (l === rampLane ? 0 : rnd(2));
-      const len = this.addTrain(l, zn, c, (pal + l) % 6, Math.random() < 0.5, 0, freight);
-      used += len + (l === rampLane ? 0 : 2);
+      const len = this.addTrain(l, zn, cars, (pal + l) % 6, Math.random() < 0.5, 0, freight);
       for (let z = zn - 1.5; z > zn - len + 1; z -= 1.9) this.addCoin(laneX(l), TRAIN_TOP + 0.95, z);
-      maxLen = Math.max(maxLen, used);
     }
-    this.maybePickup(rampLane, z0 - 14, 0.5, TRAIN_TOP + 0.95);
+    this.maybePickup(rampLane, z0 - RAMP_LEN - 6, 0.5, TRAIN_TOP + 0.95);
     this.safe = rampLane;
-    return maxLen + 4;
+    // the two side walls reach 8 m deeper than the ramp lane, so leave room to land after the roof run
+    return RAMP_LEN + cars * CAR_LEN + 16;
   }
 
   private rowOncoming(z0: number, d: number) {
@@ -2920,7 +3114,7 @@ export class Game {
     const freight = Math.random() < 0.4;
     let placed = 0;
     for (const l of blocked) {
-      const cars = 1 + rnd(3);
+      const cars = 2 + rnd(3);
       const len = cars * CAR_LEN;
       if (this.laneConflicts(l, zNear - len / 2, len, extra)) continue;
       this.addTrain(l, zNear, cars, pal, false, extra, freight);
@@ -2968,7 +3162,7 @@ export class Game {
 
   /** fast "express" or slow "crawler" trains driving at the runner, each lane with its own speed */
   private rowMovers(z0: number, d: number, fast: boolean) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const free = openLaneNext(this.safe, 0.6);
     const others = [0, 1, 2].filter((l) => l !== free);
     const two = d > 0.02 && Math.random() < 0.58;
     const blocked = two ? others : [others[rnd(2)]];
@@ -2977,7 +3171,7 @@ export class Game {
     let placed = 0;
     for (const cand of blocked) {
       const extra = fast ? 30 + rnd(10) : 7 + rnd(4);
-      const cars = 1 + rnd(fast ? 2 : 3);
+      const cars = 2 + rnd(fast ? 2 : 3);
       const len = cars * CAR_LEN;
       const zNear = this.moverZ(z0 - rnd(12), extra);
       let l: number | undefined = cand;
@@ -3163,7 +3357,7 @@ export class Game {
 
   /** busy station layout: stationary ramp-climb trains paired with a staggered train or oncoming express */
   private rowStation(z0: number, d: number) {
-    const free = clamp(this.safe + rnd(3) - 1, 0, 2);
+    const free = openLaneNext(this.safe, 0.6);
     const others = [0, 1, 2].filter((l) => l !== free);
     const pal = rnd(6);
     let span = 0;
@@ -3179,7 +3373,7 @@ export class Game {
     if (l1 !== undefined) {
       const moving = d > 0.05 && Math.random() < 0.55;
       const extra = moving ? 22 + rnd(12) : 0;
-      const cars = 1 + rnd(2);
+      const cars = 2 + rnd(2);
       const len = cars * CAR_LEN;
       const zNear = moving ? this.moverZ(z0 - 6, extra) : z0 - 4;
       if (!this.heldLane[l1] && !this.laneConflicts(l1, zNear - len / 2, len, extra)) {
@@ -5447,6 +5641,8 @@ export class Game {
           block: () => this.rowBlock(z0, 0.5),
           tunnel: () => this.rowTunnel(z0, b),
           trainwall: () => this.rowTrainWall(z0),
+          climb: () => this.rowClimb(z0, 0.5),
+          trainRequired: () => this.rowTrainRequired(z0, 0.5),
           portal: () => this.rowPortal(z0),
           train: () => this.rowTrain(z0, 0.5),
           oncoming: () => this.rowOncoming(z0, 0.5),
